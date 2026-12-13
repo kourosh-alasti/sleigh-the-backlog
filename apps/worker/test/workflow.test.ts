@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { shipmentSchema, type Action, type ShipmentInput } from "@sleigh/workstreams";
+import {
+  shipmentSchema,
+  type Action,
+  type ShipmentInput,
+  type Workstream,
+} from "@sleigh/workstreams";
 import { Collaboration, shipmentBoard, factoryClient } from "../src/collaboration.ts";
 import { example } from "../src/example.ts";
 import { accept, advance, Conflict, createRun } from "../src/workflow.ts";
@@ -28,7 +33,8 @@ function setup(
   });
   return { run, w, drive, decision };
 }
-const confirm = { type: "driver", driverId: "d1", accepted: true } as const;
+const confirm = (w: Workstream) =>
+  ({ type: "driver", driverId: w.offer!.id, offerId: w.offer!.offerId, accepted: true }) as const;
 const traffic = {
   type: "disruption",
   reason: "Detour",
@@ -62,8 +68,8 @@ test("parallel planning, finance, driver, dispatch, disruption and reconciliatio
   assert.equal(w.financials!.totalCostCents, 132800);
   assert.equal(w.financials!.grossProfitCents, 52200);
   assert.equal(w.financials!.marginPct.toFixed(1), "28.2");
-  assert.throws(() => accept(run, { ...confirm, driverId: "d2" }), Conflict);
-  await drive(confirm);
+  assert.throws(() => accept(run, { ...confirm(w), driverId: "d2" }), Conflict);
+  await drive(confirm(w));
   assert.equal(w.dispatch!.authorizedBy, "policy");
   const eta = w.plan!.eta;
   await drive(traffic);
@@ -72,6 +78,7 @@ test("parallel planning, finance, driver, dispatch, disruption and reconciliatio
   assert.equal(w.financials!.grossProfitCents, 42200);
   const receipt = {
     type: "deliver",
+    dispatchId: w.dispatch!.id,
     proof: "POD",
     received: [{ sku: "BOX", quantity: 118, damaged: 1 }],
     actualCostCents: 144000,
@@ -117,10 +124,10 @@ test("missing information and physical constraints require correction, never a p
 test("declines reprice next offer, negotiated pay triggers margin hold and human approval", async () => {
   const { w, drive, decision, run } = setup();
   await drive();
-  await drive({ ...confirm, accepted: false });
+  await drive({ ...confirm(w), accepted: false });
   assert.equal(w.offer!.id, "d2");
   assert.equal(w.financials!.fuelCents, 39000);
-  await drive({ ...confirm, driverId: "d2", payCents: 95000 });
+  await drive({ ...confirm(w), driverId: "d2", payCents: 95000 });
   assert.equal(w.status, "awaiting_approval");
   assert.equal(w.financials!.driverCents, 95000);
   assert.equal(w.dispatch, undefined);
@@ -135,7 +142,7 @@ test("declines reprice next offer, negotiated pay triggers margin hold and human
 test("rejected dispatch, rate change and release of assigned driver require explicit replan approval", async () => {
   const { w, drive, decision } = setup();
   await drive();
-  await drive({ ...confirm, payCents: 110000 });
+  await drive({ ...confirm(w), payCents: 110000 });
   await drive(decision(false));
   assert.equal(w.status, "needs_input");
   await drive({ type: "revise", manifest: { ...w.manifest, revenueCents: 240000 } });
@@ -158,7 +165,7 @@ test("approval and rejection restore the interrupted wait without applying a rej
   await drive(decision(false));
   assert.equal(w.status, "awaiting_response");
   assert.equal(w.expenseCents, 0);
-  await drive(confirm);
+  await drive(confirm(w));
   await drive({ ...traffic, delayMinutes: 31 });
   assert.equal(w.status, "awaiting_approval");
   await drive(decision());
@@ -215,7 +222,7 @@ test("Factory SDK opens one session, correlates review and routes HOLD to a huma
     new Collaboration(shipmentBoard("memory"), factory),
   );
   await drive();
-  await drive(confirm);
+  await drive(confirm(w));
   assert.equal(w.factory?.review, "HOLD Check scheduling");
   assert.deepEqual(w.exceptions.at(-1)?.investigation, report);
   assert.equal(w.status, "awaiting_approval");
@@ -228,7 +235,7 @@ test("in-transit reassignment waits for approval and reuses the same workstream"
   const { w, drive, decision } = setup();
   const channel = w.channel;
   await drive();
-  await drive(confirm);
+  await drive(confirm(w));
   await drive({
     type: "revise",
     manifest: { ...w.manifest, drivers: w.manifest.drivers.slice(1) },
@@ -240,7 +247,7 @@ test("in-transit reassignment waits for approval and reuses the same workstream"
   assert.equal(w.offer?.id, "d2");
   assert.equal(w.dispatch, undefined);
   assert.ok(w.activity.some((a) => a.tool === "replan"));
-  await drive({ ...confirm, driverId: "d2" });
+  await drive({ ...confirm(w), driverId: "d2" });
   assert.equal(w.status, "in_transit");
   assert.equal(w.channel, channel);
 });
@@ -259,7 +266,7 @@ test("review timeouts and shipment-specific expense thresholds fail closed", asy
   });
   const { w, run, drive, decision } = setup(input, team);
   await drive();
-  accept(run, confirm);
+  accept(run, confirm(w));
   await advance(run, team);
   w.factory!.requestedAt = Date.now() - 301000;
   await drive();
@@ -276,7 +283,7 @@ test("a detour that exceeds duty through unloading requires replanning, even wit
   input.manifest.drivers![0].remainingMinutes = 520;
   const { w, run, drive, decision } = setup(input);
   await drive();
-  await drive(confirm);
+  await drive(confirm(w));
   assert.equal(w.dispatch!.dutyEndsAt, w.dispatch!.at + 520 * 60000);
   const eta = w.plan!.eta;
   await drive({ ...traffic, delayMinutes: 20, expenseCents: 0 });
@@ -297,14 +304,14 @@ test("before dispatch a detour can consume the destination wait without missing 
   assert.equal(w.status, "awaiting_response");
   assert.equal(w.plan!.eta, window);
   assert.equal(w.exceptions.at(-1)!.projectedEta, window);
-  await drive(confirm);
+  await drive(confirm(w));
   assert.equal(w.plan!.eta, window);
 });
 
 test("an overdue trip escalates even when the old ETA plus delay is still inside the window", async (t) => {
   const { w, drive, decision } = setup();
   await drive();
-  await drive(confirm);
+  await drive(confirm(w));
   const now = Date.parse(w.manifest.destination.to!) + 60000;
   t.mock.method(Date, "now", () => now);
   await drive({ ...traffic, delayMinutes: 5, expenseCents: 0 });
@@ -329,7 +336,7 @@ test("a Factory PASS returned after the persisted deadline cannot authorize disp
   });
   const { w, drive } = setup(example(), team);
   await drive();
-  await drive(confirm);
+  await drive(confirm(w));
   assert.equal(w.status, "awaiting_approval");
   assert.equal(w.dispatch, undefined);
   assert.match(w.factory!.review!, /timed out/);
@@ -352,7 +359,7 @@ test("a pre-dispatch change retires the old Factory PASS and sends updated figur
   });
   const { run, w, drive } = setup(example(), team);
   await drive();
-  accept(run, confirm);
+  accept(run, confirm(w));
   await advance(run, team);
   passKey = w.factory!.requestId!;
   await advance(run, team);
@@ -377,6 +384,7 @@ test("delivery supersedes a duty forecast without applying the detour or redispa
   const { w, run, drive } = setup(input);
   const proof: Action = {
     type: "deliver",
+    dispatchId: "no-dispatch",
     proof: "signed-POD",
     received: [{ sku: "BOX", quantity: 120, damaged: 0 }],
     detentionCents: 0,
@@ -384,8 +392,9 @@ test("delivery supersedes a duty forecast without applying the detour or redispa
   };
   await drive();
   assert.throws(() => accept(run, proof), Conflict);
-  await drive(confirm);
+  await drive(confirm(w));
   const dispatch = w.dispatch;
+  proof.dispatchId = dispatch!.id;
   const estimate = w.financials!.totalCostCents;
   await drive({ ...traffic, delayMinutes: 20 });
   assert.equal(w.status, "needs_input");
@@ -423,7 +432,7 @@ for (const timeout of [false, true]) {
       });
       const { w, run, drive, decision } = setup(example(), team);
       await drive();
-      accept(run, confirm);
+      accept(run, confirm(w));
       await advance(run, team);
       if (timeout) w.factory!.requestedAt = Date.now() - 301000;
       await advance(run, team);
@@ -512,14 +521,14 @@ test("Factory investigates delay, posts to Board and the operator can select a d
   assert.equal(w.dispatch, undefined);
   assert.equal(w.financials?.marginPct, issue.resolutions![2].marginPct);
   assert.equal(w.expenseCents, 0);
-  await drive({ ...confirm, driverId: "d2" });
+  await drive({ ...confirm(w), driverId: "d2" });
   assert.equal(w.status, "in_transit");
 });
 
 test("a quoted expedite replaces the incident totals once without changing the dispatched driver", async () => {
   const { w, drive } = setup();
   await drive();
-  await drive(confirm);
+  await drive(confirm(w));
   await drive(delay);
   const item = w.exceptions.at(-1)!;
   assert.deepEqual(
@@ -647,7 +656,7 @@ test("a stale Factory preference falls back to a qualified driver and gates disp
   await drive();
   assert.equal(w.offer?.id, "d1");
   assert.equal(w.factory?.requiresApproval, true);
-  await drive(confirm);
+  await drive(confirm(w));
   assert.equal(w.status, "awaiting_approval");
   assert.equal(w.dispatch, undefined);
 });
@@ -666,11 +675,12 @@ test("proof supersedes a duty hold while the Factory investigation is still pend
   });
   const { w, run, drive } = setup(input, team);
   await drive();
-  await drive(confirm);
+  await drive(confirm(w));
   accept(run, { ...traffic, delayMinutes: 20 });
   await advance(run, team);
   const proof = {
     type: "deliver",
+    dispatchId: w.dispatch!.id,
     proof: "POD",
     received: [{ sku: "BOX", quantity: 120, damaged: 0 }],
     detentionCents: 0,
@@ -686,4 +696,47 @@ test("proof supersedes a duty hold while the Factory investigation is still pend
   assert.equal(w.status, "closed");
   assert.equal(w.exceptions.at(-1)?.status, "superseded");
   assert.equal(w.expenseCents, 0);
+});
+
+test("only a fresh confirmation can accept revised terms for the same driver", async () => {
+  const { run, w, drive, decision } = setup();
+  await drive();
+  const old = confirm(w);
+  await drive(delay);
+  await drive(decision());
+  assert.equal(w.offer!.offerId, old.offerId);
+  const manifest = structuredClone(w.manifest);
+  manifest.revenueCents += 100;
+  manifest.drivers[0].payCents = 55000;
+  manifest.destination.address = "New destination";
+  await drive({ type: "revise", manifest });
+  await drive(decision());
+  assert.equal(w.offer!.id, old.driverId);
+  assert.notEqual(w.offer!.offerId, old.offerId);
+  assert.throws(() => accept(run, old), Conflict);
+  assert.equal(w.status, "awaiting_response");
+  await drive(confirm(w));
+  assert.equal(w.assignment!.payCents, 55000);
+  assert.equal(w.status, "in_transit");
+});
+
+test("old proof cannot close a redispatched trip", async () => {
+  const { run, w, drive, decision } = setup();
+  await drive();
+  await drive(confirm(w));
+  const proof = {
+    type: "deliver",
+    proof: "POD",
+    dispatchId: w.dispatch!.id,
+    received: [],
+    detentionCents: 0,
+    additionalCents: 0,
+  } satisfies Action;
+  await drive({ type: "revise", manifest: structuredClone(w.manifest) });
+  await drive(decision());
+  await drive(confirm(w));
+  assert.notEqual(w.dispatch!.id, proof.dispatchId);
+  assert.throws(() => accept(run, proof), Conflict);
+  assert.equal(w.status, "in_transit");
+  assert.equal(w.delivery, undefined);
 });

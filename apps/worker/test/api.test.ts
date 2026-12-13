@@ -56,7 +56,12 @@ test("authenticated API rejects invalid input, duplicates and stale versions, st
     if (snapshot.status === "awaiting_response") break;
     assert.equal(snapshot.status, "running");
   }
-  const event = { type: "driver", driverId: "d1", accepted: true };
+  const event = {
+    type: "driver",
+    offerId: worker.get("api")!.offer!.offerId,
+    driverId: "d1",
+    accepted: true,
+  };
   const send = () => app.request(path + "/events", post({ version, event }));
   assert.equal((await send()).status, 202);
   assert.equal((await send()).status, 409);
@@ -92,6 +97,7 @@ test("restart resumes pending steps and preserves the offer and approval waits",
   assert.deepEqual(worker.get(id), offer);
   worker.send(id, offer.version, {
     type: "driver",
+    offerId: offer.offer!.offerId,
     driverId: "d1",
     accepted: true,
     payCents: 120000,
@@ -146,7 +152,12 @@ test("TMS imports, driver instructions and dispatch use the bridge, retries reta
   assert.equal(offer.status, "awaiting_response");
   assert.equal(keys.length, 2);
   assert.ok(keys[0] && keys[0] === keys[1]);
-  worker.send("tms", offer.version, { type: "driver", driverId: "d1", accepted: true });
+  worker.send("tms", offer.version, {
+    type: "driver",
+    offerId: offer.offer!.offerId,
+    driverId: "d1",
+    accepted: true,
+  });
   assert.equal((await settled(worker, "tms")).status, "in_transit");
 });
 
@@ -241,7 +252,12 @@ for (const applied of [true, false]) {
       });
       await worker.importShipment(id);
       const offer = await settled(worker, id);
-      worker.send(id, offer.version, { type: "driver", driverId: "d1", accepted: true });
+      worker.send(id, offer.version, {
+        type: "driver",
+        offerId: offer.offer!.offerId,
+        driverId: "d1",
+        accepted: true,
+      });
       const failure = await settled(worker, id);
       assert.equal(failure.status, "failed");
       assert.ok(key);
@@ -289,7 +305,12 @@ test("expiry before first dispatch write replans without looking up an unseen ke
   t.after(() => worker.close());
   await worker.importShipment("unsent");
   const offer = await settled(worker, "unsent");
-  worker.send("unsent", offer.version, { type: "driver", driverId: "d1", accepted: true });
+  worker.send("unsent", offer.version, {
+    type: "driver",
+    offerId: offer.offer!.offerId,
+    driverId: "d1",
+    accepted: true,
+  });
   const result = await settled(worker, "unsent");
   assert.equal(result.status, "needs_input");
   assert.match(result.exceptions.at(-1)!.reason, /deadline/);
@@ -323,7 +344,12 @@ for (const lostAck of [false, true]) {
       t.after(() => worker.close());
       await worker.importShipment("timing");
       const offer = await settled(worker, "timing");
-      worker.send("timing", offer.version, { type: "driver", driverId: "d1", accepted: true });
+      worker.send("timing", offer.version, {
+        type: "driver",
+        offerId: offer.offer!.offerId,
+        driverId: "d1",
+        accepted: true,
+      });
       const failed = await settled(worker, "timing");
       assert.equal(failed.status, "failed");
       now += 30 * 60000;
@@ -377,7 +403,12 @@ async function dispatchWithSkew(
   t.after(() => worker.close());
   await worker.importShipment(id);
   const offer = await settled(worker, id);
-  worker.send(id, offer.version, { type: "driver", driverId: "d1", accepted: true });
+  worker.send(id, offer.version, {
+    type: "driver",
+    offerId: offer.offer!.offerId,
+    driverId: "d1",
+    accepted: true,
+  });
   let result = await settled(worker, id);
   if (replay) {
     assert.equal(result.status, "failed");
@@ -405,6 +436,7 @@ for (const replay of [false, true]) {
       assert.equal(result.dispatch!.dutyEndsAt, start + 720 * 60000);
       worker.send(id, result.version, {
         type: "deliver",
+        dispatchId: result.dispatch!.id,
         proof: "POD",
         received: [{ sku: "BOX", quantity: 120, damaged: 0 }],
         detentionCents: 0,
@@ -456,6 +488,7 @@ test("a confirmed receipt past validUntil cannot extend the original deadline", 
   );
   worker.send(id, result.version, {
     type: "deliver",
+    dispatchId: result.dispatch!.id,
     proof: "signed",
     received: [],
     detentionCents: 0,
@@ -521,7 +554,12 @@ test("dispatch timing hold reaches Board, Factory and TMS with durable status-on
   });
   await worker.importShipment(id);
   const offer = await settled(worker, id);
-  worker.send(id, offer.version, { type: "driver", driverId: "d1", accepted: true });
+  worker.send(id, offer.version, {
+    type: "driver",
+    offerId: offer.offer!.offerId,
+    driverId: "d1",
+    accepted: true,
+  });
   const factoryFailure = await settled(worker, id, 10000);
   assert.equal(factoryFailure.status, "failed");
   assert.equal(updates.length, 0);
@@ -596,7 +634,12 @@ test("a worker clock rollback preserves the raw receipt and permits verification
   t.after(() => worker.close());
   await worker.importShipment(id);
   const offer = await settled(worker, id);
-  worker.send(id, offer.version, { type: "driver", driverId: "d1", accepted: true });
+  worker.send(id, offer.version, {
+    type: "driver",
+    offerId: offer.offer!.offerId,
+    driverId: "d1",
+    accepted: true,
+  });
   const held = await settled(worker, id);
   assert.equal(held.status, "needs_input");
   assert.equal(held.dispatch!.receivedAt, start - 1);
@@ -1040,7 +1083,12 @@ test("delivery during a held trip revision closes both exceptions and retains th
   t.after(() => worker.close());
   await worker.importShipment(id);
   const offer = await settled(worker, id);
-  worker.send(id, offer.version, { type: "driver", driverId: "d1", accepted: true });
+  worker.send(id, offer.version, {
+    type: "driver",
+    offerId: offer.offer!.offerId,
+    driverId: "d1",
+    accepted: true,
+  });
   const transit = await settled(worker, id, 10000);
   assert.equal(transit.status, "in_transit");
   worker.send(id, transit.version, {
@@ -1066,6 +1114,7 @@ test("delivery during a held trip revision closes both exceptions and retains th
   await pending;
   worker.send(id, worker.get(id)!.version, {
     type: "deliver",
+    dispatchId: transit.dispatch!.id,
     proof: "POD",
     received: [{ sku: "BOX", quantity: 120, damaged: 0 }],
     detentionCents: 0,

@@ -17,12 +17,14 @@ async function send(event: TmsEvent) {
   }
   const w = await client.get(event.shipmentId);
   if (w.acceptedEventIds?.includes(event.id)) return "Accepted (already received)";
-  if (w.status === "awaiting_approval") throw new Deferred("Waiting for an operator decision");
   // A delay reported during initial planning has no live offer to validate yet.
   if (event.type === "driver.delayed" && w.status === "running" && !w.offer && !w.assignment)
     throw new Deferred("Waiting for driver selection");
+  // Validate the original offer or trip before queueing and again on each retry.
+  const command = toCommand(event, w);
+  if (w.status === "awaiting_approval") throw new Deferred("Waiting for an operator decision");
   try {
-    const next = await client.send(event.shipmentId, w.version, toCommand(event, w));
+    const next = await client.send(event.shipmentId, w.version, command);
     return "Accepted (" + next.status + ")";
   } catch (error) {
     if (

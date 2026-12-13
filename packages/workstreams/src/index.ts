@@ -127,10 +127,11 @@ export interface Workstream extends Shipment {
   exceptions: Exception[];
   plan?: Plan;
   financials?: Financials;
-  offer?: Driver;
+  offer?: Driver & { offerId: string };
   assignment?: Driver;
   declined: string[];
   dispatch?: {
+    id: string;
     at: number;
     appliedAt?: number;
     receivedAt?: number;
@@ -152,6 +153,20 @@ export interface Workstream extends Shipment {
     deliveredAt: number;
   };
 }
+// A pre-upgrade shipment can have one outstanding offer or trip. Both
+// databases must derive the same ID when reading that snapshot. All newly
+// issued offers and trips use UUIDs, so the fallback cannot match a reissue.
+export function restoreTripIds<T extends Pick<Workstream, "offer" | "dispatch" | "delivery">>(
+  snapshot: T,
+): T {
+  if (snapshot.offer) snapshot.offer.offerId ??= "legacy-offer";
+  if (snapshot.dispatch) {
+    snapshot.dispatch.id ??= "legacy-dispatch-" + snapshot.dispatch.at;
+    if (snapshot.delivery) snapshot.delivery.dispatchId ??= snapshot.dispatch.id;
+  }
+  return snapshot;
+}
+
 export type Summary = Pick<Workstream, "shipmentId" | "version" | "status" | "updatedAt"> & {
   customer: string;
   origin: string;

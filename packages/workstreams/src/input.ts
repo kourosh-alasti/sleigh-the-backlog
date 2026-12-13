@@ -94,6 +94,7 @@ export const eventSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("driver"),
+    offerId: id,
     sourceEventId: text.optional(),
     driverId: id,
     accepted: z.boolean(),
@@ -118,6 +119,7 @@ export const eventSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("deliver"),
+    dispatchId: id,
     sourceEventId: text.optional(),
     proof: text,
     received: z.array(z.strictObject({ sku: id, quantity, damaged: quantity })).max(100),

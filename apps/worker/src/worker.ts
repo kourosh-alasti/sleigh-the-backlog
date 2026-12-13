@@ -3,7 +3,13 @@ import { reservationFeasible, scheduleDispatch } from "./operations.ts";
 import { assess } from "./exceptions.ts";
 import type { Tms } from "./tms.ts";
 import { DatabaseSync } from "node:sqlite";
-import type { Action, Shipment, Summary, Workstream } from "@sleigh/workstreams";
+import {
+  restoreTripIds,
+  type Action,
+  type Shipment,
+  type Summary,
+  type Workstream,
+} from "@sleigh/workstreams";
 import { Collaboration } from "./collaboration.ts";
 import { accept, advance, Conflict, createRun, type Run } from "./workflow.ts";
 
@@ -94,7 +100,10 @@ export class Worker {
   }
   private read(id: string): Run | undefined {
     const row = this.db.prepare("SELECT data FROM shipments WHERE id=?").get(id);
-    if (row) return JSON.parse(String(row.data));
+    if (!row) return;
+    const run: Run = JSON.parse(String(row.data));
+    restoreTripIds(run.w);
+    return run;
   }
   get(id: string) {
     return this.read(id)?.w;

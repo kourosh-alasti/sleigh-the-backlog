@@ -129,11 +129,21 @@ export function accept(run: Run, event: Action) {
     )
       throw new Conflict("Resolve the active step first");
   } else if (event.type === "driver") {
-    if (w.status !== "awaiting_response" || event.driverId !== w.offer?.id)
+    if (
+      w.status !== "awaiting_response" ||
+      !w.offer ||
+      event.driverId !== w.offer.id ||
+      event.offerId !== w.offer.offerId
+    )
       throw new Conflict("No matching offer");
   } else if (event.type === "deliver") {
     const held = deliveryDuringHold || (w.status === "needs_input" && transitHold(w));
-    if (!w.dispatch || w.delivery || (w.status !== "in_transit" && !held))
+    if (
+      !w.dispatch ||
+      event.dispatchId !== w.dispatch.id ||
+      w.delivery ||
+      (w.status !== "in_transit" && !held)
+    )
       throw new Conflict("No active dispatch for delivery");
     const seen = new Set<string>();
     for (const line of event.received) {
@@ -211,7 +221,7 @@ async function offer(run: Run, team: Collaboration, replacement?: string) {
   }
   const s = schedule(w.manifest, driver.distanceMiles, w.delayMinutes, now);
   Object.assign(w.plan!, { pickupAt: s.pickupAt, eta: s.eta });
-  w.offer = driver;
+  w.offer = { ...driver, offerId: randomUUID() };
   await Promise.all([
     (async () => {
       analyze(w, driver);
@@ -240,7 +250,7 @@ async function offer(run: Run, team: Collaboration, replacement?: string) {
 
 async function respond(run: Run, team: Collaboration, event: Extract<Action, { type: "driver" }>) {
   const { w } = run;
-  const d = w.offer!;
+  const { offerId: _offerId, ...d } = w.offer!;
   delete w.offer;
   enter(w, 4);
   if (!event.accepted) {
@@ -328,7 +338,7 @@ async function dispatch(run: Run, team: Collaboration) {
   if (!checks[5]) record(w, 5, 5, "Margin exception approved by " + run.authorization);
   const authorizedBy = run.authorization ?? "policy";
   record(w, 5, 7, authorizedBy);
-  w.dispatch = { at, authorizedBy, dutyEndsAt, validUntil };
+  w.dispatch = { id: randomUUID(), at, authorizedBy, dutyEndsAt, validUntil };
   await team.publish(run, 5, "coordinator", "Dispatch authorized");
   await team.update(w, 5, "Dispatch authorized. Monitor for reported exceptions.");
   w.activity.push({

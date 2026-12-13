@@ -21,6 +21,7 @@ if (snapshot.status === "awaiting_response" && snapshot.offer) {
   await client.send(shipmentId, snapshot.version, {
     type: "driver",
     driverId: snapshot.offer.id,
+    offerId: snapshot.offer.offerId,
     accepted: true,
   });
 }
@@ -72,10 +73,10 @@ Open **Review exception** in the workstream to compare cost change, ETA, margin 
 [Input schemas](../../packages/workstreams/src/input.ts) define the complete contract. Money is integer US cents. Supply the customer, verified stop data, freight, route mileage, cost inputs, and driver availability from the TMS. The worker uses the supplied mileage and speed to compute travel time. Address verification, road distances, availability, remaining duty minutes and toll estimates come from upstream. Snapshot mode simulates reservations and driver messaging within each shipment. It does not coordinate shared fleet or stock across shipments.
 
 - `revise` supplies a full replacement manifest to fix a hold or replan while waiting for a driver or in transit. An in-transit revision describes the remaining trip from its new pickup. Supply revised base financials including any sunk cost. Prior disruption expenses carry over. Releasing an assignment or changing the rate requires approval by default.
-- `driver` names the offered `driverId` with `accepted` and optional negotiated `payCents`. Declines trigger another eligibility search and repricing. Exhaustion requests new data.
+- `driver` names the offered `driverId` and the original `offerId` from `snapshot.offer` with `accepted` and optional negotiated `payCents`. Declines trigger another eligibility search and repricing. Exhaustion requests new data.
 - `decision` names the pending `exceptionId` with `approved`, `by` and optional `note`. When approving, pass the selected `resolutionId` from the exception’s `resolutions`. It is required when multiple choices exist or the only choice changes the original proposal. Omit it on rejection. Approval cannot bypass missing stock, documents, capacity, hours or infeasible appointments. Dispatch rechecks these after a wait.
 - `disruption` supplies `reason`, `delayMinutes` and `expenseCents`. The default per-event limits are 30 minutes and $100. The worker also checks the delivery window and 20% minimum margin. If an in-transit delay exceeds the driver’s duty budget through unloading, submit a revised plan. Approval alone cannot release this hold. If delivery has already occurred, valid proof closes the active dispatch and supersedes the forecast without adding its delay or expense. Pending proposals leave the current plan unchanged. Set per-shipment overrides in `policy`.
-- `deliver` supplies a proof reference and `received` lines with SKU, quantity and damaged count. Missing SKUs count as shortages. Optional `actualCostCents` is the complete final cost including disruptions. It defaults to the updated estimate. Detention and additional charges increase the invoice. Settlement uses confirmed compensation. Reconciliation records discrepancies and amounts without issuing payments.
+- `deliver` requires `dispatchId` from the original trip’s `snapshot.dispatch.id` and supplies a proof reference and `received` lines with SKU, quantity and damaged count. Missing SKUs count as shortages. Optional `actualCostCents` is the complete final cost including disruptions. It defaults to the updated estimate. Detention and additional charges increase the invoice. Settlement uses confirmed compensation. Reconciliation records discrepancies and amounts without issuing payments.
 - `retry` resumes a failed operation. For an ambiguous Factory launch, check Factory first and pass the existing `factorySessionId` to attach it. Retrying without that ID starts a new session.
 
 ## Optional integrations

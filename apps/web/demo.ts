@@ -77,11 +77,17 @@ for (const [index, [from, to, customer, name, miles, rate, scenario]] of loads.e
   }
   const offer = await settle();
   if (scenario === "offer" || !offer.offer) continue;
-  const assigned = await settle({ type: "driver", driverId: offer.offer.id, accepted: true });
+  const assigned = await settle({
+    type: "driver",
+    offerId: offer.offer.offerId,
+    driverId: offer.offer.id,
+    accepted: true,
+  });
   if (assigned.status !== "in_transit") continue;
   if (scenario === "closed")
     await settle({
       type: "deliver",
+      dispatchId: assigned.dispatch!.id,
       proof: "POD-" + id,
       received: [{ sku: "BOX", quantity: 120, damaged: 0 }],
       detentionCents: 0,

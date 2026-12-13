@@ -21,11 +21,12 @@ for await (const chunk of stream.body!.pipeThrough(new TextDecoderStream())) {
     console.log(w.version, w.status, w.activity.at(-1)?.result ?? "");
     let event: ShipmentEvent | undefined;
     if (w.status === "awaiting_response")
-      event = { type: "driver", driverId: w.offer!.id, accepted: true };
+      event = { type: "driver", offerId: w.offer!.offerId, driverId: w.offer!.id, accepted: true };
     if (w.status === "in_transit") {
       event = simulated
         ? {
             type: "deliver",
+            dispatchId: w.dispatch!.id,
             proof: "demo-POD",
             received: [{ sku: "BOX", quantity: 120, damaged: 0 }],
           }
