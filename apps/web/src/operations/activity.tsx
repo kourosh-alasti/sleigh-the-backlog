@@ -104,7 +104,14 @@ export function Activity({ w, online }: { w: Workstream; online: boolean }) {
         phase: e.phase,
         at: e.resolvedAt,
         tool: decision?.approved ? "Approved" : words(e.status),
-        result: [e.reason, decision?.by, decision?.note].filter(Boolean).join(" · "),
+        result: [
+          e.reason,
+          e.resolutions?.find((o) => o.id === decision?.resolutionId)?.label,
+          decision?.by,
+          decision?.note,
+        ]
+          .filter(Boolean)
+          .join(" · "),
       });
     }
   }

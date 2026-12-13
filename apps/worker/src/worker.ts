@@ -3,7 +3,13 @@ import { reservationFeasible, scheduleDispatch } from "./operations.ts";
 import { assess } from "./exceptions.ts";
 import type { Tms } from "./tms.ts";
 import { DatabaseSync } from "node:sqlite";
-import type { Action, Shipment, Summary, Workstream } from "@sleigh/workstreams";
+import {
+  restoreTripIds,
+  type Action,
+  type Shipment,
+  type Summary,
+  type Workstream,
+} from "@sleigh/workstreams";
 import { Collaboration } from "./collaboration.ts";
 import { accept, advance, Conflict, createRun, type Run } from "./workflow.ts";
 
@@ -94,7 +100,10 @@ export class Worker {
   }
   private read(id: string): Run | undefined {
     const row = this.db.prepare("SELECT data FROM shipments WHERE id=?").get(id);
-    if (row) return JSON.parse(String(row.data));
+    if (!row) return;
+    const run: Run = JSON.parse(String(row.data));
+    restoreTripIds(run.w);
+    return run;
   }
   get(id: string) {
     return this.read(id)?.w;
@@ -123,9 +132,22 @@ export class Worker {
   send(id: string, version: number, event: Action) {
     const run = this.read(id);
     if (!run) return;
+    const sourceId = "sourceEventId" in event ? event.sourceEventId : undefined;
+    // The receipt and command are saved in the same SQLite snapshot. A lost
+    // acknowledgement can replay after a different offer or a process restart.
+    if (
+      sourceId &&
+      (run.w.acceptedEventIds?.includes(sourceId) ||
+        // Older snapshots tracked only disruptions, on their proposals.
+        run.w.exceptions.some(
+          ({ proposal }) => proposal.type === "disruption" && proposal.sourceEventId === sourceId,
+        ))
+    )
+      return run.w;
     if (run.w.version !== version || this.busy.has(id))
       throw new Conflict("Shipment changed or busy. Refresh before retrying");
     accept(run, event);
+    if (sourceId) (run.w.acceptedEventIds ??= []).push(sourceId);
     this.commit(run);
     return run.w;
   }
@@ -150,12 +172,12 @@ export class Worker {
     this.listeners.get(w.shipmentId)?.forEach((listener) => listener(w));
     this.listeners.get("*")?.forEach((listener) => listener(w));
   }
-  private schedule(run: Run) {
+  private schedule(run: Run, polling = false) {
     const id = run.w.shipmentId;
     clearTimeout(this.timers.get(id));
     this.timers.delete(id);
     if (run.w.status !== "running" || this.stopped) return;
-    const delay = run.step === "review" && !run.event ? 5000 : this.interval;
+    const delay = (polling || run.step === "review") && !run.event ? 5000 : this.interval;
     this.timers.set(
       id,
       setTimeout(() => void this.tick(id), delay),
@@ -189,7 +211,14 @@ export class Worker {
       if (this.stopped) return;
       // A Factory call or a pending TMS write can outlive the pickup window.
       // Re-enter planning from the last committed state before sending any stock request.
-      if (run.step === "plan" && next.step === "offer" && !reservationFeasible(next.w)) {
+      if (
+        run.step === "plan" &&
+        (next.step === "offer" || next.inquiry?.kind === "planning") &&
+        !reservationFeasible(next.w)
+      ) {
+        delete run.inquiry;
+        delete run.w.plan;
+        delete run.preferred;
         if (run.pendingTms) {
           delete run.pendingTms;
           run.operationId = randomUUID();
@@ -197,10 +226,14 @@ export class Worker {
         this.commit(run);
         return;
       }
-      if (run.step === "review" && !run.event && next.step === "review") this.schedule(run);
+      if (
+        run.inquiry ? next.inquiry : run.step === "review" && !run.event && next.step === "review"
+      )
+        this.schedule(run, true);
       else {
         if (
           next.w.source === "tms" &&
+          !next.inquiry &&
           (next.w.status !== "running" || run.step === "plan" || run.event)
         ) {
           const recovering = !!run.pendingTms;
@@ -217,6 +250,23 @@ export class Worker {
             recovering,
           });
           if (this.stopped) return;
+          if (outcome === "insufficient_stock") {
+            if (run.step !== "plan" || next.step !== "offer")
+              throw new Error("Unexpected reservation conflict");
+            // Refresh stock only. Unapproved route, rate and driver changes
+            // must still go through the revision flow.
+            const fresh = await this.tms!.load(id);
+            if (this.stopped) return;
+            const available = new Map(fresh.manifest.items.map((i) => [i.sku, i.available]));
+            for (const item of run.w.manifest.items) item.available = available.get(item.sku) ?? 0;
+            delete run.pendingTms;
+            delete run.inquiry;
+            delete run.w.plan;
+            delete run.preferred;
+            run.operationId = randomUUID();
+            this.commit(run);
+            return;
+          }
           const publishedStatus = next.w.status;
           if (dispatching) {
             if (outcome === "expired") return this.expireDispatch(run);

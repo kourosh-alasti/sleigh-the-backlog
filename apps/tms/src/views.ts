@@ -11,10 +11,9 @@ import type {
   Stock,
   Vehicle,
 } from "./db.ts";
-import { eventTypes } from "./events.ts";
+import { eventDriver, eventTypes, platform } from "./events.ts";
 import type { Field } from "./events.ts";
 import { clock, dateTime, money } from "./format.ts";
-import type { PlatformUpdate } from "./gateway.ts";
 
 type Markup = HtmlEscapedString | Promise<HtmlEscapedString> | string;
 
@@ -131,8 +130,6 @@ const customers = () => all<Customer>("SELECT * FROM customers ORDER BY name");
 const drivers = () => all<Driver>("SELECT * FROM drivers ORDER BY name");
 const customerName = (id: string) => customers().find((c) => c.id === id)?.name ?? id;
 const driverName = (id: string | null) => drivers().find((d) => d.id === id)?.name ?? "Unassigned";
-const platform = (s: ShipmentRow) =>
-  s.platform ? (JSON.parse(s.platform) as PlatformUpdate) : undefined;
 const cargo = (s: ShipmentRow) =>
   lines(s)
     .map((line) => `${line.quantity} × ${line.sku}`)
@@ -397,6 +394,7 @@ function fieldInput(field: Field, s: ShipmentRow) {
 
 // One row per event type, each with its own inputs and a button that emits it.
 export function eventPanel(s: ShipmentRow, returnTo: string) {
+  const current = platform(s);
   return html`<table>
     <tr>
       <th>Event</th>
@@ -413,11 +411,19 @@ export function eventPanel(s: ShipmentRow, returnTo: string) {
             <form method="post" action="/simulator/fire" class="inline">
               <input type="hidden" name="shipmentId" value="${s.id}" />
               <input type="hidden" name="type" value="${type}" />
+              ${type.startsWith("driver.") ? html`<input type="hidden" name="driverId" value="${eventDriver(s) ?? ""}" />` : ""}
+              ${type.startsWith("driver.") ? html`<input type="hidden" name="offerId" value="${current?.offer?.offerId ?? current?.assignment?.offerId ?? ""}" />` : ""}
+              ${type === "shipment.delivered" || type === "driver.delayed" ? html`<input type="hidden" name="dispatchId" value="${current?.dispatch?.id ?? ""}" />` : ""}
               <input type="hidden" name="returnTo" value="${returnTo}" />
               ${(definition.fields as Field[]).map(
                 (field) => html`<label><span>${field.label}</span>${fieldInput(field, s)}</label>`,
               )}
-              <button style="margin-left:auto">Emit</button>
+              <button
+                style="margin-left:auto"
+                ${type === "shipment.delivered" && (!current?.dispatch?.id || current.delivery) ? "disabled" : ""}
+              >
+                Emit
+              </button>
             </form>
           </td>
         </tr>`,
@@ -467,6 +473,8 @@ function platformSection(s: ShipmentRow) {
               <form method="post" action="/simulator/fire" class="inline" style="margin-top:6px">
                 <input type="hidden" name="shipmentId" value="${s.id}" />
                 <input type="hidden" name="returnTo" value="/shipments/${s.id}" />
+                <input type="hidden" name="driverId" value="${p.offer.id}" />
+                <input type="hidden" name="offerId" value="${p.offer.offerId}" />
                 <button name="type" value="driver.accepted">Driver accepts</button>
                 <button name="type" value="driver.declined" class="light">Driver declines</button>
               </form>

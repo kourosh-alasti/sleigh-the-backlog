@@ -71,7 +71,10 @@ test("forwards versioned decisions as the session user, accepts retry and limits
   assert.equal((await app.request(path, post(decision))).status, 202);
   const retry = { type: "retry" };
   assert.equal((await app.request(path, post(retry))).status, 202);
-  assert.equal(calls.length, 2);
+  const selection = { ...decision, approved: true, resolutionId: "expedite" };
+  assert.equal((await app.request(path, post(selection))).status, 202);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(await calls[2].json(), { version: 3, event: { ...selection, by: "operator" } });
   assert.equal(calls[0].headers.get("Authorization"), "Bearer private-token");
   assert.deepEqual(await calls[0].json(), { version: 3, event: { ...decision, by: "operator" } });
   assert.deepEqual(await calls[1].json(), { version: 3, event: retry });

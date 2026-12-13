@@ -6,7 +6,7 @@ export interface Tms {
     w: Workstream,
     key: string,
     options: { dispatching: boolean; recovering: boolean },
-  ): Promise<void | "expired" | { appliedAt: number }>;
+  ): Promise<void | "insufficient_stock" | "expired" | { appliedAt: number }>;
 }
 
 async function dispatchReceipt(response: Response) {
@@ -76,6 +76,8 @@ export function httpTms(origin: string, token: string, transport: typeof fetch =
         }),
       });
       if (dispatching) return dispatchReceipt(response);
+      if (response.status === 409 && (await response.json()).code === "insufficient_stock")
+        return "insufficient_stock";
       if (!response.ok) throw new Error("TMS update failed");
     },
   };

@@ -1,5 +1,6 @@
-import type { ShipmentEvent, Workstream } from "@sleigh/workstreams";
+import { restoreTripIds, type ShipmentEvent, type Workstream } from "@sleigh/workstreams";
 import { get, lane, lines, run, shipment } from "./db.ts";
+import type { PlatformUpdate } from "./gateway.ts";
 import type { ShipmentRow } from "./db.ts";
 import { shipmentInput } from "./manifest.ts";
 
@@ -33,6 +34,13 @@ export const eventTypes = {
     fields: [
       { name: "delayMinutes", label: "Delay (min)", kind: "number", value: 120 },
       { name: "expenseDollars", label: "Extra cost ($)", kind: "number", value: 0 },
+      {
+        name: "expediteDollars",
+        label: "Expedited total extra cost ($)",
+        kind: "number",
+        value: 140,
+      },
+      { name: "expediteMinutes", label: "Delay with expedite (min)", kind: "number", value: 35 },
       { name: "reason", label: "Reason", kind: "text", value: "Previous delivery running late" },
     ],
   },
@@ -94,6 +102,35 @@ const number = (value: unknown, fallback: number) => {
 const text = (value: unknown, fallback: string) =>
   typeof value === "string" && value.trim() ? value.trim().slice(0, 200) : fallback;
 
+export const platform = (s: ShipmentRow) =>
+  s.platform ? restoreTripIds(JSON.parse(s.platform) as PlatformUpdate) : undefined;
+
+export function eventDriver(s: ShipmentRow) {
+  const update = platform(s);
+  return update?.offer?.id ?? update?.assignment?.id ?? s.driver_id;
+}
+
+export function matchesDelay(
+  data: TmsEvent["data"],
+  snapshot: Pick<Workstream, "offer" | "assignment" | "dispatch" | "delivery">,
+) {
+  const driver = snapshot.offer ?? snapshot.assignment;
+  return (
+    !!driver &&
+    !snapshot.delivery &&
+    data.driverId === driver.id &&
+    (data.offerId === undefined || data.offerId === driver.offerId) &&
+    (data.dispatchId === undefined || data.dispatchId === snapshot.dispatch?.id)
+  );
+}
+
+function quoteValue(value: unknown) {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value.trim())))
+    return;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+}
+
 // Changes the TMS's own records the way the real-world event would, and
 // returns the cleaned-up details that go into the event envelope.
 export function applyToTms(
@@ -102,18 +139,47 @@ export function applyToTms(
   input: Record<string, unknown>,
 ): TmsEvent["data"] {
   const sku = lines(s)[0]?.sku ?? "";
-  const driver = get<{ name: string }>("SELECT name FROM drivers WHERE id = ?", s.driver_id);
+  const update = platform(s);
   switch (type) {
+    case "driver.accepted":
+    case "driver.declined": {
+      const offer = update?.offer;
+      if (
+        update?.status !== "awaiting_response" ||
+        !offer?.offerId ||
+        input.driverId !== offer.id ||
+        input.offerId !== offer.offerId
+      )
+        throw new Error("Missing or stale driver reply");
+      return { driverId: offer.id, offerId: offer.offerId };
+    }
     case "driver.delayed": {
+      const driverId = eventDriver(s);
+      const offerId = update?.offer?.offerId ?? update?.assignment?.offerId;
+      const dispatchId = update?.dispatch?.id;
+      if (
+        !driverId ||
+        update?.delivery ||
+        (input.driverId !== undefined && input.driverId !== driverId) ||
+        (input.offerId !== undefined && input.offerId !== (offerId ?? "")) ||
+        (input.dispatchId !== undefined && input.dispatchId !== (dispatchId ?? ""))
+      )
+        throw new Error("Missing or stale driver for delay");
+      const driver = get<{ name: string }>("SELECT name FROM drivers WHERE id = ?", driverId);
+      const dollars = quoteValue(input.expediteDollars);
+      const minutes = quoteValue(input.expediteMinutes);
       const delayMinutes = number(input.delayMinutes, 120);
-      if (s.driver_id)
-        run(
-          "UPDATE drivers SET status = ? WHERE id = ?",
-          `Delayed ${delayMinutes} min`,
-          s.driver_id,
-        );
+      run("UPDATE drivers SET status = ? WHERE id = ?", `Delayed ${delayMinutes} min`, driverId);
       return {
         delayMinutes,
+        driverId,
+        ...(dispatchId ? { dispatchId } : offerId ? { offerId } : {}),
+        ...(dollars !== undefined &&
+        dollars <= 1000000 &&
+        minutes !== undefined &&
+        minutes <= 100000
+          ? { expediteCents: dollars * 100, expediteMinutes: minutes }
+          : {}),
         expenseCents: number(input.expenseDollars, 0) * 100,
         reason: text(input.reason, "Previous delivery running late"),
         driver: driver?.name ?? "",
@@ -136,8 +202,12 @@ export function applyToTms(
       run("UPDATE shipments SET destination = ? WHERE id = ?", destination, s.id);
       return { from: s.destination, destination };
     }
-    case "shipment.delivered":
-      return { proof: "POD-" + s.id, damaged: number(input.damaged, 0) };
+    case "shipment.delivered": {
+      const dispatchId = update?.dispatch?.id;
+      if (!dispatchId || update?.delivery || input.dispatchId !== dispatchId)
+        throw new Error("Missing or stale dispatch for delivery");
+      return { dispatchId, proof: "POD-" + s.id, damaged: number(input.damaged, 0) };
+    }
     default:
       return {};
   }
@@ -158,25 +228,46 @@ export function toCommand(event: TmsEvent, w: Workstream): ShipmentEvent {
   switch (event.type) {
     case "driver.accepted":
     case "driver.declined":
-      if (!w.offer) throw new Error("No driver offer is pending");
-      return { type: "driver", driverId: w.offer.id, accepted: event.type === "driver.accepted" };
-    case "driver.delayed":
+      if (!w.offer?.offerId || data.offerId !== w.offer.offerId || data.driverId !== w.offer.id)
+        throw new Error("Missing or stale driver reply");
+      return {
+        type: "driver",
+        offerId: w.offer.offerId,
+        sourceEventId: event.id,
+        driverId: w.offer.id,
+        accepted: event.type === "driver.accepted",
+      };
+    case "driver.delayed": {
+      if (!matchesDelay(data, w)) throw new Error("Missing or stale driver for delay");
+      const expenseCents = quoteValue(data.expediteCents);
+      const delayMinutes = quoteValue(data.expediteMinutes);
       return {
         type: "disruption",
         reason: String(data.reason),
+        driverDelay: true,
+        sourceEventId: event.id,
+        expedited:
+          expenseCents !== undefined && delayMinutes !== undefined
+            ? { expenseCents, delayMinutes }
+            : undefined,
         delayMinutes: Number(data.delayMinutes),
         expenseCents: Number(data.expenseCents),
       };
+    }
     case "inventory.shortage":
     case "pallet.updated":
     case "destination.changed": {
       const s = shipment(event.shipmentId);
       if (!s) throw new Error("Unknown shipment");
-      return { type: "revise", manifest: shipmentInput(s).manifest };
+      return { type: "revise", sourceEventId: event.id, manifest: shipmentInput(s).manifest };
     }
     case "shipment.delivered":
+      if (!w.dispatch?.id || w.delivery || data.dispatchId !== w.dispatch.id)
+        throw new Error("Missing or stale dispatch for delivery");
       return {
         type: "deliver",
+        dispatchId: w.dispatch.id,
+        sourceEventId: event.id,
         proof: String(data.proof),
         received: w.manifest.items.map((item, index) => ({
           sku: item.sku,

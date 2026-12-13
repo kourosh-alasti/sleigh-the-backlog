@@ -10,7 +10,17 @@ import { Check, X } from "lucide-react";
 import type { Summary, Workstream } from "@sleigh/workstreams";
 import { Disclosure, date, money, percent, request, pending, words } from "./shared.tsx";
 
-function Proposal({ w }: { w: Workstream }) {
+function Proposal({
+  w,
+  selected,
+  select,
+  busy,
+}: {
+  w: Workstream;
+  selected?: string;
+  select: (id: string) => void;
+  busy: boolean;
+}) {
   const item = pending(w);
   if (!item) return null;
   const proposal = item.proposal;
@@ -19,62 +29,118 @@ function Proposal({ w }: { w: Workstream }) {
     <>
       <h2>{item.reason}</h2>
       <p>{item.rules.join(" · ")}</p>
-      <dl>
-        <dt>Proposal</dt>
-        <dd>{words(proposal.type)}</dd>
-        {f && (
-          <>
-            <dt>Estimated profit</dt>
-            <dd>
-              {money(f.grossProfitCents)} · {percent(f.marginPct)}
-            </dd>
-            <dt>Minimum margin</dt>
-            <dd>{w.policy.minimumMarginPct}%</dd>
-          </>
-        )}
-        {proposal.type === "disruption" && (
-          <>
-            <dt>Extra cost</dt>
-            <dd>
-              {money(item.expenseCents)} · limit {money(w.policy.maxExpenseCents)}
-            </dd>
-            <dt>Delay</dt>
-            <dd>
-              {item.delayMinutes} min · limit {w.policy.maxDelayMinutes} min
-            </dd>
-            <dt>Projected ETA</dt>
-            <dd>{date(item.projectedEta)}</dd>
-            {f && (
-              <>
-                <dt>Projected profit</dt>
-                <dd>{money(f.grossProfitCents - item.expenseCents)}</dd>
-              </>
-            )}
-          </>
-        )}
-        {proposal.type === "revise" && (
-          <>
-            <dt>Proposed pickup</dt>
-            <dd>{proposal.manifest.pickup.address}</dd>
-            <dt>Destination</dt>
-            <dd>{proposal.manifest.destination.address}</dd>
-            <dt>Customer rate</dt>
-            <dd>
-              {money(w.manifest.revenueCents)} → {money(proposal.manifest.revenueCents)}
-            </dd>
-          </>
-        )}
-      </dl>
+      {item.investigation && (
+        <>
+          <p>
+            <strong>Factory assessment</strong> · {item.investigation.reasoning}
+          </p>
+          <Disclosure title="Specialist findings">
+            {item.investigation.findings.map(({ specialist, finding }, i) => (
+              <p key={i}>
+                <strong>{words(specialist)}</strong> · {finding}
+              </p>
+            ))}
+          </Disclosure>
+        </>
+      )}
+      {item.investigationError && <p>{item.investigationError}. Review manually.</p>}
+      {item.resolutions ? (
+        <fieldset className="resolutions" disabled={busy}>
+          <legend>Choose a resolution</legend>
+          {item.resolutions.map((o) => (
+            <label key={o.id}>
+              <input
+                type="radio"
+                name="resolution"
+                checked={selected === o.id}
+                onChange={() => select(o.id)}
+              />
+              <span>
+                <strong>{o.label}</strong>
+                {item.investigation?.recommendedId === o.id && <b>Recommended</b>}
+                <span>
+                  Cost change {money(o.additionalCostCents)} · ETA {date(o.eta)} · Margin{" "}
+                  {percent(o.marginPct)}
+                </span>
+                <small>
+                  {[
+                    proposal.type === "disruption" ? o.delayMinutes + " min delay" : undefined,
+                    ...o.rules,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+                {item.investigation?.proposals.find((p) => p.id === o.id)?.reasoning}
+              </span>
+            </label>
+          ))}
+          <small>
+            Policy limits · {money(w.policy.maxExpenseCents)} extra · {w.policy.maxDelayMinutes} min
+            delay · {percent(w.policy.minimumMarginPct)} minimum margin
+          </small>
+        </fieldset>
+      ) : (
+        <dl>
+          <dt>Proposal</dt>
+          <dd>{words(proposal.type)}</dd>
+          {f && (
+            <>
+              <dt>Estimated profit</dt>
+              <dd>
+                {money(f.grossProfitCents)} · {percent(f.marginPct)}
+              </dd>
+              <dt>Minimum margin</dt>
+              <dd>{w.policy.minimumMarginPct}%</dd>
+            </>
+          )}
+          {proposal.type === "disruption" && (
+            <>
+              <dt>Extra cost</dt>
+              <dd>
+                {money(item.expenseCents)} · limit {money(w.policy.maxExpenseCents)}
+              </dd>
+              <dt>Delay</dt>
+              <dd>
+                {item.delayMinutes} min · limit {w.policy.maxDelayMinutes} min
+              </dd>
+              <dt>Projected ETA</dt>
+              <dd>{date(item.projectedEta)}</dd>
+              {f && (
+                <>
+                  <dt>Projected profit</dt>
+                  <dd>{money(f.grossProfitCents - item.expenseCents)}</dd>
+                </>
+              )}
+            </>
+          )}
+          {proposal.type === "revise" && (
+            <>
+              <dt>Proposed pickup</dt>
+              <dd>{proposal.manifest.pickup.address}</dd>
+              <dt>Destination</dt>
+              <dd>{proposal.manifest.destination.address}</dd>
+              <dt>Customer rate</dt>
+              <dd>
+                {money(w.manifest.revenueCents)} → {money(proposal.manifest.revenueCents)}
+              </dd>
+            </>
+          )}
+        </dl>
+      )}
       {proposal.type === "revise" && (
         <Disclosure title="Full proposed manifest">
           <pre>{JSON.stringify(proposal.manifest, null, 2)}</pre>
         </Disclosure>
       )}
-      {w.factory?.review && <p>Factory · {w.factory.review}</p>}
+      {proposal.type === "dispatch" && w.factory?.review && <p>Factory · {w.factory.review}</p>}
       <p>
-        {proposal.type === "dispatch"
-          ? "Approval requests dispatch after the worker rechecks readiness. Rejection puts the shipment on hold."
-          : item.alternatives.join(" or ")}
+        {item.resolutions?.some((o) => o.replacementId)
+          ? "Replacement offers require driver acceptance and new dispatch checks. Reject declines the proposed change."
+          : proposal.type === "dispatch"
+            ? "Approval requests dispatch after the worker rechecks readiness. Rejection puts the shipment on hold."
+            : item.resolutions
+              ? "Reject keeps the current plan."
+              : item.alternatives.join(" or ")}
       </p>
     </>
   );
@@ -94,6 +160,12 @@ export function Review({
   const [busy, setBusy] = useState(false);
   const [done, finish] = useState(false);
   const [text, change] = useState("");
+  const [choice, select] = useState<string>();
+  const issue = snapshot && pending(snapshot);
+  const selected =
+    choice ??
+    issue?.investigation?.recommendedId ??
+    (issue?.resolutions?.length === 1 ? issue.resolutions[0].id : undefined);
   const retry = row.status === "failed";
   const path = "workstreams/" + row.shipmentId;
   useEffect(() => {
@@ -116,6 +188,7 @@ export function Review({
           type: "decision",
           exceptionId: pending(snapshot)?.id,
           approved,
+          resolutionId: approved ? selected : undefined,
           note: text.trim() || undefined,
         };
     try {
@@ -172,7 +245,7 @@ export function Review({
                   </>
                 ) : (
                   <>
-                    <Proposal w={snapshot} />
+                    <Proposal w={snapshot} selected={selected} select={select} busy={busy} />
                     <label>
                       Decision note (optional)
                       <input
@@ -195,9 +268,17 @@ export function Review({
                         <X />
                         Reject
                       </button>
-                      <button disabled={busy} className="btn primary" onClick={() => submit(true)}>
+                      <button
+                        disabled={busy || (!!issue?.resolutions && !selected)}
+                        className="btn primary"
+                        onClick={() => submit(true)}
+                      >
                         <Check />
-                        Approve
+                        {selected && selected === issue?.investigation?.recommendedId
+                          ? "Approve recommendation"
+                          : issue?.resolutions
+                            ? "Approve selection"
+                            : "Approve"}
                       </button>
                     </>
                   )}

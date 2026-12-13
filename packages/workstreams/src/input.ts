@@ -87,9 +87,15 @@ export const shipmentSchema = z.strictObject({
 });
 
 export const eventSchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("revise"), manifest: manifestSchema }),
+  z.strictObject({
+    type: z.literal("revise"),
+    sourceEventId: text.optional(),
+    manifest: manifestSchema,
+  }),
   z.strictObject({
     type: z.literal("driver"),
+    offerId: id,
+    sourceEventId: text.optional(),
     driverId: id,
     accepted: z.boolean(),
     payCents: cents.optional(),
@@ -97,6 +103,7 @@ export const eventSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("decision"),
     exceptionId: id,
+    resolutionId: id.optional(),
     approved: z.boolean(),
     by: text,
     note: text.optional(),
@@ -104,11 +111,16 @@ export const eventSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("disruption"),
     reason: text,
+    driverDelay: z.boolean().optional(),
+    sourceEventId: text.optional(),
+    expedited: z.strictObject({ delayMinutes: minutes, expenseCents: cents }).optional(),
     delayMinutes: minutes,
     expenseCents: cents,
   }),
   z.strictObject({
     type: z.literal("deliver"),
+    dispatchId: id,
+    sourceEventId: text.optional(),
     proof: text,
     received: z.array(z.strictObject({ sku: id, quantity, damaged: quantity })).max(100),
     actualCostCents: cents.optional(),
@@ -132,3 +144,29 @@ export type Driver = Manifest["drivers"][number];
 export type Policy = Shipment["policy"];
 export type ShipmentEvent = z.input<typeof eventSchema>;
 export type Action = z.output<typeof eventSchema>;
+
+// Factory can propose and explain choices, never supply operational values.
+const explanation = z.string().trim().min(1).max(500);
+export const investigationSchema = z.strictObject({
+  findings: z
+    .array(
+      z.strictObject({
+        specialist: z.enum([
+          "inventory",
+          "freight",
+          "equipment",
+          "routing",
+          "scheduling",
+          "finance",
+          "driver",
+        ]),
+        finding: explanation,
+      }),
+    )
+    .min(1)
+    .max(7),
+  proposals: z.array(z.strictObject({ id, reasoning: explanation })).max(10),
+  recommendedId: id.nullable(),
+  reasoning: explanation,
+});
+export type Investigation = z.infer<typeof investigationSchema>;

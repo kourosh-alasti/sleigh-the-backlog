@@ -16,7 +16,11 @@ export function shipmentBoard(mode: "local" | "memory" | "hosted") {
 export interface Factory {
   start(w: Workstream): Promise<string>;
   send(sessionId: string, text: string): Promise<void>;
-  review(sessionId: string, requestId: string): Promise<string | undefined>;
+  review(
+    sessionId: string,
+    requestId: string,
+    investigation?: boolean,
+  ): Promise<string | undefined>;
 }
 
 export function factoryClient(
@@ -53,7 +57,7 @@ export function factoryClient(
         signal: AbortSignal.timeout(20_000),
       });
     },
-    async review(sessionId, requestId) {
+    async review(sessionId, requestId, investigation) {
       const { data } = await getMessages({
         client,
         throwOnError: true,
@@ -69,6 +73,8 @@ export function factoryClient(
             .trim()
             .split("\n")
             .find((s) => s.startsWith(requestId + " "));
+          if (line && investigation)
+            return line.slice(requestId.length + 1, requestId.length + 16002);
           if (line && /^(PASS|HOLD)\b/.test(line.slice(requestId.length + 1)))
             return line.slice(requestId.length + 1, requestId.length + 1001);
         }
@@ -98,11 +104,17 @@ export function planningPrompt(w: Workstream) {
       .slice(-5)
       .map(({ agent, result }) => ({ agent, result })),
   };
-  return `Intake complete. Check this plan in parallel with the five specialists. Retain findings for dispatch review. Timestamps are epoch milliseconds or ISO 8601. Planning evidence: ${JSON.stringify(evidence)}`;
+  return `Intake complete. Investigate discrepancies in parallel with the five specialists. Develop alternative plans where constraints conflict. Retain findings for dispatch review. Timestamps are epoch milliseconds or ISO 8601. Planning evidence: ${JSON.stringify(evidence)}`;
 }
 
 export function reviewPrompt(w: Workstream, key: string) {
-  const { name: _name, vehicle: _vehicle, id: _id, ...equipment } = w.assignment!;
+  const {
+    name: _name,
+    vehicle: _vehicle,
+    id: _id,
+    offerId: _offerId,
+    ...equipment
+  } = w.assignment!;
   const evidence = {
     equipment,
     pickupAt: w.plan!.pickupAt,
@@ -110,7 +122,7 @@ export function reviewPrompt(w: Workstream, key: string) {
     financials: w.financials,
     delayMinutes: w.delayMinutes,
   };
-  return `Review this plan with the specialists. Respond with exactly one line starting "${key} PASS" or "${key} HOLD", followed by the reason. Money is in cents and timestamps are epoch milliseconds or ISO 8601. Evidence: ${JSON.stringify(evidence)}`;
+  return `Review this plan with the specialists. Respond with exactly one line starting "${key} PASS" or "${key} HOLD", followed by specialist findings, recommended action and reasoning, including any safer alternative. Money is in cents and timestamps are epoch milliseconds or ISO 8601. Evidence: ${JSON.stringify(evidence)}`;
 }
 
 export interface Operation {
