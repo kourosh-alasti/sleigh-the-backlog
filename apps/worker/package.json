@@ -1,0 +1,23 @@
+{
+  "name": "@sleigh/worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "dev": "node --watch --env-file-if-exists=../../.env --env-file-if-exists=../../.env.local src/main.ts",
+    "start": "node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.local dist/main.js",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "demo": "node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.local src/demo.ts"
+  },
+  "dependencies": {
+    "@factory/droid-sdk": "0.12.0",
+    "@hono/node-server": "2.1.11",
+    "@sleigh/workstreams": "workspace:*",
+    "@vercel/board": "0.78.1",
+    "hono": "5.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5"
+  }
+}

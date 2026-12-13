@@ -1,0 +1,166 @@
+export * from "./input.ts";
+import { shipmentSchema } from "./input.ts";
+import type { Action, Driver, Manifest, Shipment, ShipmentEvent, ShipmentInput } from "./input.ts";
+
+export type PhaseId = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+export interface Phase {
+  id: PhaseId;
+  name: string;
+  dependsOn: PhaseId[];
+  status:
+    | "pending"
+    | "blocked"
+    | "running"
+    | "completed"
+    | "awaiting_response"
+    | "awaiting_approval"
+    | "needs_input";
+  startedAt?: number;
+  completedAt?: number;
+  tasks: {
+    name: string;
+    agent: string;
+    status: "pending" | "completed" | "blocked" | "waiting";
+    result?: string;
+  }[];
+  artifact?: keyof Workstream;
+}
+export interface Plan {
+  pallets: number;
+  weightLb: number;
+  volumeFt3: number;
+  reserved: { sku: string; quantity: number }[];
+  trailer: Manifest["trailer"];
+  routeMiles: number;
+  travelMinutes: number;
+  pickupAt: number;
+  eta: number;
+  candidates: string[];
+}
+export interface Financials {
+  revenueCents: number;
+  fuelCents: number;
+  driverCents: number;
+  tollsCents: number;
+  handlingCents: number;
+  accessorialCents: number;
+  extraCents: number;
+  deadheadMiles: number;
+  totalCostCents: number;
+  grossProfitCents: number;
+  marginPct: number;
+}
+export type Proposal =
+  | Extract<Action, { type: "disruption" | "revise" }>
+  | { type: "dispatch" }
+  | { type: "correction" };
+export interface Exception {
+  id: string;
+  phase: PhaseId;
+  reason: string;
+  alternatives: string[];
+  proposal: Proposal;
+  expenseCents: number;
+  delayMinutes: number;
+  projectedEta?: number;
+  rules: string[];
+  status: "needs_input" | "awaiting_approval" | "resolved" | "rejected" | "superseded";
+  decision?: Extract<Action, { type: "decision" }>;
+  createdAt: number;
+  resolvedAt?: number;
+}
+export interface Activity {
+  phase: PhaseId;
+  at: number;
+  agent: string;
+  tool: string;
+  result: string;
+  boardId?: string;
+}
+export interface Workstream extends Shipment {
+  source: "snapshot" | "tms";
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+  channel: string;
+  factory?: {
+    requiresApproval?: boolean;
+    sessionId?: string;
+    review?: string;
+    requestedAt?: number;
+    requestId?: string;
+  };
+  status:
+    | "running"
+    | "needs_input"
+    | "awaiting_response"
+    | "awaiting_approval"
+    | "in_transit"
+    | "closed"
+    | "failed";
+  error?: string;
+  phases: Phase[];
+  activity: Activity[];
+  exceptions: Exception[];
+  plan?: Plan;
+  financials?: Financials;
+  offer?: Driver;
+  assignment?: Driver;
+  declined: string[];
+  dispatch?: {
+    at: number;
+    appliedAt?: number;
+    receivedAt?: number;
+    scheduleStartAt?: number;
+    reconciliation?: Extract<Action, { type: "reconcile_dispatch" }>;
+    authorizedBy: string;
+    dutyEndsAt: number;
+    validUntil: number;
+  };
+  delayMinutes: number;
+  expenseCents: number;
+  delivery?: Extract<Action, { type: "deliver" }> & {
+    discrepancies: { sku: string; missing: number; damaged: number }[];
+    invoiceCents: number;
+    settlementCents: number;
+    costCents: number;
+    varianceCents: number;
+    profitCents: number;
+    deliveredAt: number;
+  };
+}
+export type Summary = Pick<Workstream, "shipmentId" | "version" | "status" | "updatedAt"> & {
+  customer: string;
+};
+
+// Server-side client. Forward the stream from an authenticated same-origin route.
+export function workerClient(origin: string, token?: string) {
+  const segment = (id: string) => encodeURIComponent(shipmentSchema.shape.shipmentId.parse(id));
+  const url = (id: string) => "/workstreams/" + segment(id);
+  async function request(path: string, body?: unknown, signal?: AbortSignal) {
+    const response = await fetch(new URL(path, origin), {
+      signal,
+      method: body === undefined ? "GET" : "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: "Bearer " + token } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`Worker ${response.status}: ${await response.text()}`);
+    return response;
+  }
+  async function json<T>(path: string, body?: unknown): Promise<T> {
+    return (await request(path, body)).json();
+  }
+  return {
+    list: () => json<Summary[]>("/workstreams"),
+    get: (id: string) => json<Workstream>(url(id)),
+    create: (input: ShipmentInput) => json<Workstream>("/workstreams", input),
+    importShipment: (id: string) => json<Workstream>("/imports/" + segment(id), {}),
+    send: (id: string, version: number, event: ShipmentEvent) =>
+      json<Workstream>(url(id) + "/events", { version, event }),
+    liveList: (signal?: AbortSignal) => request("/live", undefined, signal),
+    live: (id: string, signal?: AbortSignal) => request(url(id) + "/live", undefined, signal),
+  };
+}

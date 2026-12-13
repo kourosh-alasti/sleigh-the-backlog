@@ -1,0 +1,241 @@
+import { randomUUID } from "node:crypto";
+import { reservationFeasible, scheduleDispatch } from "./operations.ts";
+import { assess } from "./exceptions.ts";
+import type { Tms } from "./tms.ts";
+import { DatabaseSync } from "node:sqlite";
+import type { Action, Shipment, Summary, Workstream } from "@sleigh/workstreams";
+import { Collaboration } from "./collaboration.ts";
+import { accept, advance, Conflict, createRun, type Run } from "./workflow.ts";
+
+const clockToleranceMs = 5_000;
+
+function confirmDispatch(w: Workstream, appliedAt: number) {
+  const dispatch = w.dispatch!;
+  const receivedAt = Date.now();
+  dispatch.appliedAt = appliedAt;
+  dispatch.receivedAt = receivedAt;
+  if (
+    appliedAt < dispatch.at - clockToleranceMs ||
+    appliedAt > receivedAt + clockToleranceMs ||
+    receivedAt < dispatch.at ||
+    appliedAt > dispatch.validUntil
+  ) {
+    // The dispatch is confirmed. Do not retry it, even if its time needs review.
+    const issue = assess(
+      w,
+      6,
+      { type: "correction" },
+      "Verify TMS dispatch time against the original authorization and deadline",
+    );
+    issue.alternatives = ["Reconcile dispatch time", "Record proof of delivery"];
+    return;
+  }
+  scheduleDispatch(w, Math.max(dispatch.at, Math.min(receivedAt, appliedAt)));
+}
+
+export class Worker {
+  private db: DatabaseSync;
+  private team: Collaboration;
+  private timers = new Map<string, NodeJS.Timeout>();
+  private busy = new Set<string>();
+  private listeners = new Map<string, Set<(w: Workstream) => void>>();
+  private stopped = false;
+  private interval: number;
+  private tms?: Tms;
+  constructor(path: string, team: Collaboration, interval = 150, tms?: Tms) {
+    this.tms = tms;
+    this.team = team;
+    this.interval = interval;
+    this.db = new DatabaseSync(path);
+    this.db.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS shipments(
+      id TEXT PRIMARY KEY, data TEXT NOT NULL, updated INTEGER NOT NULL
+    )`);
+    for (const row of this.db
+      .prepare("SELECT data FROM shipments WHERE json_extract(data,'$.w.status') = 'running'")
+      .all()) {
+      const run: Run = JSON.parse(String(row.data));
+      if (run.step === "launch" && run.launchAttempted) {
+        this.fail(
+          run,
+          "Factory start interrupted. Check Factory and attach the existing session or retry.",
+        );
+      } else this.schedule(run);
+    }
+  }
+  private read(id: string): Run | undefined {
+    const row = this.db.prepare("SELECT data FROM shipments WHERE id=?").get(id);
+    if (row) return JSON.parse(String(row.data));
+  }
+  get(id: string) {
+    return this.read(id)?.w;
+  }
+  list(): Summary[] {
+    return this.db
+      .prepare(`SELECT id AS shipmentId, updated AS updatedAt,
+      json_extract(data,'$.w.version') AS version, json_extract(data,'$.w.status') AS status,
+      json_extract(data,'$.w.manifest.customer') AS customer FROM shipments ORDER BY updated DESC`)
+      .all() as unknown as Summary[];
+  }
+  async importShipment(id: string) {
+    if (!this.tms) throw new Conflict("TMS is not configured");
+    if (this.get(id)) throw new Conflict("Duplicate shipment ID");
+    return this.create(await this.tms.load(id), "tms");
+  }
+  create(input: Shipment, source: Workstream["source"] = "snapshot") {
+    const run = createRun(input, Boolean(this.team.factory));
+    const { w } = run;
+    w.source = source;
+    const { changes } = this.db
+      .prepare("INSERT OR IGNORE INTO shipments VALUES(?,?,?)")
+      .run(w.shipmentId, JSON.stringify(run), w.updatedAt);
+    if (!changes) throw new Conflict("Duplicate shipment ID");
+    this.schedule(run);
+    this.listeners.get("*")?.forEach((listener) => listener(w));
+    return w;
+  }
+  send(id: string, version: number, event: Action) {
+    const run = this.read(id);
+    if (!run) return;
+    if (run.w.version !== version || this.busy.has(id))
+      throw new Conflict("Shipment changed or busy. Refresh before retrying");
+    accept(run, event);
+    this.commit(run);
+    return run.w;
+  }
+  subscribe(id: string, listener: (w: Workstream) => void) {
+    const listeners = this.listeners.get(id) ?? new Set();
+    this.listeners.set(id, listeners);
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (!listeners.size) this.listeners.delete(id);
+    };
+  }
+  private commit(run: Run) {
+    const { w } = run;
+    w.updatedAt = Date.now();
+    w.version++;
+    this.db
+      .prepare("UPDATE shipments SET data=?,updated=? WHERE id=?")
+      .run(JSON.stringify(run), w.updatedAt, w.shipmentId);
+    this.schedule(run);
+    this.listeners.get(w.shipmentId)?.forEach((listener) => listener(w));
+    this.listeners.get("*")?.forEach((listener) => listener(w));
+  }
+  private schedule(run: Run) {
+    const id = run.w.shipmentId;
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+    if (run.w.status !== "running" || this.stopped) return;
+    const delay = run.step === "review" && !run.event ? 5000 : this.interval;
+    this.timers.set(
+      id,
+      setTimeout(() => void this.tick(id), delay),
+    );
+  }
+  private fail(run: Run, error: string) {
+    run.w.status = "failed";
+    run.w.error = error;
+    this.commit(run);
+  }
+  private expireDispatch(run: Run) {
+    delete run.pendingTms;
+    delete run.authorization;
+    run.operationId = randomUUID();
+    run.step = "expired";
+    this.commit(run);
+  }
+  private async tick(id: string) {
+    this.timers.delete(id);
+    this.busy.add(id);
+    const run = this.read(id)!;
+    try {
+      if (run.step === "launch") {
+        // Factory creation has no general idempotency key. Never auto-create twice after a crash.
+        run.launchAttempted = true;
+        this.db.prepare("UPDATE shipments SET data=? WHERE id=?").run(JSON.stringify(run), id);
+      }
+      if (run.w.source === "tms" && !this.tms) throw new Error("Missing TMS integration");
+      const next = run.pendingTms ?? structuredClone(run);
+      if (!run.pendingTms) await advance(next, this.team);
+      if (this.stopped) return;
+      // A Factory call or a pending TMS write can outlive the pickup window.
+      // Re-enter planning from the last committed state before sending any stock request.
+      if (run.step === "plan" && next.step === "offer" && !reservationFeasible(next.w)) {
+        if (run.pendingTms) {
+          delete run.pendingTms;
+          run.operationId = randomUUID();
+        }
+        this.commit(run);
+        return;
+      }
+      if (run.step === "review" && !run.event && next.step === "review") this.schedule(run);
+      else {
+        if (
+          next.w.source === "tms" &&
+          (next.w.status !== "running" || run.step === "plan" || run.event)
+        ) {
+          const recovering = !!run.pendingTms;
+          const dispatching = !run.w.dispatch && !!next.w.dispatch;
+          if (dispatching && !recovering && Date.now() > next.w.dispatch!.validUntil)
+            return this.expireDispatch(run);
+          // The persisted snapshot version orders TMS writes. Keep it frozen on
+          // retries even as failures and retry commands advance run.w.version.
+          // A superseding hold is planned from a later committed version.
+          run.pendingTms = next;
+          this.db.prepare("UPDATE shipments SET data=? WHERE id=?").run(JSON.stringify(run), id);
+          const outcome = await this.tms!.publish(next.w, run.operationId, {
+            dispatching,
+            recovering,
+          });
+          if (this.stopped) return;
+          const publishedStatus = next.w.status;
+          if (dispatching) {
+            if (outcome === "expired") return this.expireDispatch(run);
+            if (!outcome) throw new Error("Missing TMS dispatch receipt");
+            confirmDispatch(next.w, outcome.appliedAt);
+            if (next.w.status === "needs_input") {
+              // Commit the receipt and exception before notifying anyone. The
+              // next transition gets a fresh operation key and cannot dispatch.
+              next.step = "notify_timing_hold";
+              next.w.status = "running";
+            }
+          }
+          next.w.version = run.w.version;
+          next.w.activity.push({
+            at: Date.now(),
+            phase: next.w.phases.find((p) => p.status !== "completed")?.id ?? 7,
+            agent: "coordinator",
+            tool: "tms.publish",
+            result: publishedStatus,
+          });
+        }
+        next.operationId = randomUUID();
+        this.commit(next);
+      }
+    } catch (error) {
+      if (this.stopped) return;
+      const context = run.event?.type ?? run.step;
+      console.error(
+        "Shipment step failed",
+        id,
+        context,
+        error instanceof Error ? error.name : "unknown error",
+      );
+      this.fail(
+        run,
+        context === "launch"
+          ? "Factory launch failed. Check for an existing session before retrying."
+          : `Failed during ${context}. Check worker integrations and retry.`,
+      );
+    } finally {
+      this.busy.delete(id);
+    }
+  }
+  close() {
+    this.stopped = true;
+    this.timers.forEach((timer) => clearTimeout(timer));
+    this.db.close();
+  }
+}

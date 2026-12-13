@@ -1,0 +1,571 @@
+import { randomUUID } from "node:crypto";
+import type { Action, Exception, Phase, PhaseId, Shipment, Workstream } from "@sleigh/workstreams";
+import { Collaboration, planningPrompt, reviewPrompt, type Operation } from "./collaboration.ts";
+import { applyDisruption, assess, notify } from "./exceptions.ts";
+import {
+  intake,
+  plan,
+  eligible,
+  analyze,
+  dispatchChecks,
+  schedule,
+  scheduleDispatch,
+} from "./operations.ts";
+import { enter, finish, record, timeline } from "./timeline.ts";
+
+type Step =
+  | "launch"
+  | "intake"
+  | "plan"
+  | "offer"
+  | "review"
+  | "dispatch"
+  | "expired"
+  | "notify_timing_hold"
+  | "authorize"
+  | "close"
+  | "idle";
+export interface Run extends Operation {
+  pendingTms?: Run;
+  step: Step;
+  event?: Action;
+  resume?: { status: Workstream["status"]; phaseStatus: Phase["status"] };
+  authorization?: string;
+  launchAttempted?: boolean;
+}
+export function createRun(shipment: Shipment, remote: boolean): Run {
+  const now = Date.now();
+  const w: Workstream = {
+    ...shipment,
+    source: "snapshot",
+    version: 1,
+    createdAt: now,
+    updatedAt: now,
+    channel: "shipments/" + randomUUID(),
+    factory: remote ? {} : undefined,
+    status: "running",
+    phases: timeline(),
+    activity: [],
+    exceptions: [],
+    declined: [],
+    expenseCents: 0,
+    delayMinutes: 0,
+  };
+  enter(w, 1);
+  return { w, operationId: randomUUID(), step: remote ? "launch" : "intake" };
+}
+
+export class Conflict extends Error {}
+function transitHold(w: Workstream) {
+  return w.exceptions.findLast((item) => item.phase === 6 && item.status === "needs_input");
+}
+
+export function accept(run: Run, event: Action) {
+  const { w } = run;
+  if (event.type === "retry") {
+    if (w.status !== "failed") throw new Conflict("Only failed steps can be retried");
+    if (event.factorySessionId) {
+      if (run.step !== "launch") throw new Conflict("Cannot replace an active Factory session");
+      w.factory = { sessionId: event.factorySessionId };
+      run.step = "intake";
+    }
+    delete w.error;
+    w.status = "running";
+    return;
+  }
+  if (w.status === "closed" || w.status === "failed" || run.event || run.pendingTms)
+    throw new Conflict("Workstream unavailable");
+  if (w.status === "awaiting_approval") {
+    if (event.type !== "decision" || w.exceptions.at(-1)?.id !== event.exceptionId)
+      throw new Conflict("Decision required for current exception");
+  } else if (event.type === "reconcile_dispatch") {
+    const dispatch = w.dispatch;
+    if (
+      w.status !== "needs_input" ||
+      !dispatch ||
+      dispatch.receivedAt === undefined ||
+      dispatch.scheduleStartAt !== undefined ||
+      transitHold(w)?.proposal.type !== "correction" ||
+      event.appliedAt < dispatch.at ||
+      // A rollback makes receivedAt unusable as an upper bound. Wait for
+      // the worker clock to recover and keep the original expiry binding.
+      event.appliedAt >
+        Math.min(
+          dispatch.validUntil,
+          dispatch.receivedAt < dispatch.at ? Date.now() : dispatch.receivedAt,
+        )
+    )
+      throw new Conflict("Expected a verified time inside the original dispatch window");
+  } else if (event.type === "disruption") {
+    if (
+      w.status === "needs_input" ||
+      run.step === "launch" ||
+      run.step === "close" ||
+      run.step === "expired" ||
+      run.step === "notify_timing_hold" ||
+      run.step === "authorize"
+    )
+      throw new Conflict("Resolve the active step first");
+  } else if (event.type === "driver") {
+    if (w.status !== "awaiting_response" || event.driverId !== w.offer?.id)
+      throw new Conflict("No matching offer");
+  } else if (event.type === "deliver") {
+    const held = w.status === "needs_input" && transitHold(w);
+    if (!w.dispatch || w.delivery || (w.status !== "in_transit" && !held))
+      throw new Conflict("No active dispatch for delivery");
+    const seen = new Set<string>();
+    for (const line of event.received) {
+      const item = w.manifest.items.find((i) => i.sku === line.sku);
+      if (
+        !item ||
+        seen.has(line.sku) ||
+        line.damaged > line.quantity ||
+        line.quantity > item.quantity
+      )
+        throw new Conflict("Invalid delivery quantities");
+      seen.add(line.sku);
+    }
+  } else if (
+    event.type !== "revise" ||
+    (w.dispatch?.receivedAt !== undefined && w.dispatch.scheduleStartAt === undefined) ||
+    !["needs_input", "awaiting_response", "in_transit"].includes(w.status)
+  ) {
+    throw new Conflict("Event does not match current step");
+  }
+  if (event.type !== "decision") {
+    const phase = active(w);
+    run.resume = { status: w.status, phaseStatus: w.phases[phase - 1].status };
+  }
+  run.event = event;
+  w.status = "running";
+}
+
+function active(w: Workstream): PhaseId {
+  return (
+    w.phases.find(
+      (p) => p.status !== "completed" && p.status !== "pending" && p.status !== "blocked",
+    )?.id ?? 6
+  );
+}
+
+async function hold(run: Run, team: Collaboration, id: PhaseId, errors: string[]) {
+  const item = assess(run.w, id, { type: "correction" }, errors.join(". "));
+  await notify(run, team, item);
+  run.step = "idle";
+}
+
+async function offer(run: Run, team: Collaboration) {
+  const { w } = run;
+  const now = Date.now();
+  const candidates = eligible(w, now);
+  const [driver] = candidates;
+  w.plan!.candidates = candidates.map((d) => d.id);
+  if (!driver) {
+    record(
+      w,
+      4,
+      7,
+      "No available driver meets hours, appointment and equipment constraints",
+      "blocked",
+    );
+    w.phases[2].status = "blocked";
+    return hold(run, team, 4, ["Request new driver availability"]);
+  }
+  const s = schedule(w.manifest, driver.distanceMiles, w.delayMinutes, now);
+  Object.assign(w.plan!, { pickupAt: s.pickupAt, eta: s.eta });
+  w.offer = driver;
+  await Promise.all([
+    (async () => {
+      analyze(w, driver);
+      await team.publish(run, 3, "finance", JSON.stringify(w.financials));
+    })(),
+    (async () => {
+      [
+        candidates.length + " qualified",
+        driver.distanceMiles + " mi",
+        driver.remainingMinutes + " min remaining",
+        driver.trailer,
+        driver.id,
+      ].forEach((value, i) => record(w, 4, i, value));
+      record(w, 4, 5, "Offered " + driver.payCents + " cents", "waiting");
+      await team.publish(
+        run,
+        4,
+        "driver",
+        `Request confirmation from ${driver.id} for ${driver.payCents} cents`,
+      );
+    })(),
+  ]);
+  w.status = w.phases[3].status = "awaiting_response";
+  run.step = "idle";
+}
+
+async function respond(run: Run, team: Collaboration, event: Extract<Action, { type: "driver" }>) {
+  const { w } = run;
+  const d = w.offer!;
+  delete w.offer;
+  enter(w, 4);
+  if (!event.accepted) {
+    w.declined.push(d.id);
+    record(w, 4, 7, d.id + " declined, checking alternatives", "waiting");
+    await team.publish(run, 4, "driver", d.id + " declined");
+    w.phases[2] = timeline()[2];
+    delete w.financials;
+    enter(w, 3);
+    run.step = "offer";
+    return;
+  }
+  w.assignment = { ...d, payCents: event.payCents ?? d.payCents };
+  if (w.assignment.payCents !== d.payCents) {
+    analyze(w, w.assignment);
+    await team.publish(run, 3, "finance", JSON.stringify(w.financials));
+  }
+  record(w, 4, 5, w.assignment.payCents + " cents confirmed");
+  record(w, 4, 6, d.id + " accepted");
+  record(w, 4, 7, w.declined.length + " prior declines");
+  const m = w.manifest;
+  record(
+    w,
+    4,
+    8,
+    JSON.stringify({
+      driver: d.id,
+      pickup: m.pickup,
+      destination: m.destination,
+      requirements: m.requirements,
+    }),
+  );
+  await team.publish(
+    run,
+    4,
+    "driver",
+    d.id + " accepted. Pickup and delivery instructions issued.",
+  );
+  finish(w, 4, "assignment");
+  enter(w, 5);
+  if (w.factory) await requestReview(run, team);
+  else run.step = "dispatch";
+}
+
+const reviewTimeout = 300_000;
+
+async function requestReview(run: Run, team: Collaboration) {
+  const { w } = run;
+  const key = randomUUID();
+  const prior = w.factory!;
+  // New evidence needs a new verdict, but it cannot waive an earlier human gate.
+  w.factory = {
+    sessionId: prior.sessionId,
+    requiresApproval:
+      prior.requiresApproval ||
+      prior.review?.startsWith("HOLD") ||
+      (!prior.review &&
+        prior.requestedAt !== undefined &&
+        Date.now() >= prior.requestedAt + reviewTimeout),
+    requestId: key,
+    requestedAt: Date.now(),
+  };
+  await team.update(w, 5, reviewPrompt(w, key));
+  run.step = "review";
+}
+
+async function dispatch(run: Run, team: Collaboration) {
+  const { w } = run;
+  const at = Date.now();
+  const { checks, dutyEndsAt, validUntil } = dispatchChecks(w, at);
+  const hard = checks.flatMap((ok, i) => (!ok && i !== 5 ? [w.phases[4].tasks[i].name] : []));
+  if (hard.length) return hold(run, team, 5, ["Replan required", ...hard]);
+  const rules = [];
+  if (!checks[5]) rules.push("Margin below policy");
+  if (w.factory?.requiresApproval || w.factory?.review?.startsWith("HOLD"))
+    rules.push("Factory review requested");
+  if (rules.length && !run.authorization) {
+    record(w, 5, 7, "Awaiting dispatch decision", "waiting");
+    const item = assess(w, 5, { type: "dispatch" }, "Dispatch outside policy", rules);
+    await notify(run, team, item);
+    run.step = "idle";
+    return;
+  }
+  if (!checks[5]) record(w, 5, 5, "Margin exception approved by " + run.authorization);
+  const authorizedBy = run.authorization ?? "policy";
+  record(w, 5, 7, authorizedBy);
+  w.dispatch = { at, authorizedBy, dutyEndsAt, validUntil };
+  await team.publish(run, 5, "coordinator", "Dispatch authorized");
+  await team.update(w, 5, "Dispatch authorized. Monitor for reported exceptions.");
+  w.activity.push({
+    phase: 5,
+    agent: "coordinator",
+    tool: "tms.dispatch",
+    result: JSON.stringify(w.dispatch),
+    at: w.dispatch.at,
+  });
+  finish(w, 5, "dispatch");
+  enter(w, 6);
+  w.status = "in_transit";
+  run.step = "idle";
+}
+
+function deliver(w: Workstream, event: Extract<Action, { type: "deliver" }>) {
+  const estimated = w.financials!.totalCostCents;
+  const costCents = event.actualCostCents ?? estimated;
+  const discrepancies = w.manifest.items
+    .map((item) => {
+      const line = event.received.find((l) => l.sku === item.sku);
+      return {
+        sku: item.sku,
+        missing: item.quantity - (line?.quantity ?? 0),
+        damaged: line?.damaged ?? 0,
+      };
+    })
+    .filter((d) => d.missing || d.damaged);
+  const invoiceCents = w.manifest.revenueCents + event.detentionCents + event.additionalCents;
+  w.delivery = {
+    ...event,
+    discrepancies,
+    invoiceCents,
+    settlementCents: w.assignment!.payCents,
+    costCents,
+    varianceCents: costCents - estimated,
+    profitCents: invoiceCents - costCents,
+    deliveredAt: Date.now(),
+  };
+  // Actual delivery supersedes an unresolved forecast or receipt time.
+  const hold = transitHold(w);
+  if (hold) {
+    hold.status = "superseded";
+    hold.resolvedAt = w.delivery.deliveredAt;
+  }
+  record(w, 6, 0, "Delivery reported");
+  finish(w, 6, "activity");
+  enter(w, 7);
+}
+
+async function close(run: Run, team: Collaboration) {
+  const { w } = run;
+  const d = w.delivery!;
+  [
+    d.deliveredAt,
+    d.proof,
+    d.received,
+    d.discrepancies,
+    d.varianceCents,
+    d.additionalCents + d.detentionCents,
+    d.invoiceCents,
+    d.settlementCents,
+    "Closed",
+    { profitCents: d.profitCents, costCents: d.costCents },
+  ].forEach((value, i) => record(w, 7, i, JSON.stringify(value)));
+  await team.publish(
+    run,
+    7,
+    "reconciliation",
+    `Closed with ${d.profitCents} cents gross profit and ${d.discrepancies.length} discrepancies`,
+  );
+  await team.update(
+    w,
+    7,
+    `Shipment closed. Summarize the workstream. Profit: ${d.profitCents} cents, discrepancies: ${d.discrepancies.length}.`,
+  );
+  finish(w, 7, "delivery");
+  w.status = "closed";
+}
+
+async function resolve(run: Run, team: Collaboration, item: Exception) {
+  const { w } = run;
+  const proposal = item.proposal;
+  if (proposal.type === "disruption" && item.status === "resolved") applyDisruption(w, item);
+  await notify(run, team, item);
+  if (item.status === "awaiting_approval" || item.status === "needs_input") return;
+  if (proposal.type === "dispatch") {
+    if (w.factory) w.factory.requiresApproval = false;
+    if (item.status === "rejected")
+      return hold(run, team, 5, ["Dispatch declined. Provide a revised manifest"]);
+    run.authorization = item.decision!.by;
+    run.step = "authorize";
+    enter(w, 5);
+    return;
+  }
+  if (item.status === "rejected" || proposal.type === "disruption") {
+    w.status = run.resume!.status;
+    w.phases[item.phase - 1].status = run.resume!.phaseStatus;
+    if (item.status === "resolved") {
+      await team.publish(
+        run,
+        item.phase,
+        "monitor",
+        `Revised ETA: ${w.plan?.eta ?? "pending plan"}. Total extra expense: ${w.expenseCents} cents`,
+      );
+      if (w.factory && w.assignment && !w.dispatch) await requestReview(run, team);
+    }
+  } else if (proposal.type === "revise") {
+    for (const issue of w.exceptions) {
+      if (issue.status === "needs_input") {
+        issue.status = "resolved";
+        issue.resolvedAt = Date.now();
+      }
+    }
+    if (w.dispatch) {
+      w.activity.push({
+        at: Date.now(),
+        phase: 6,
+        agent: "coordinator",
+        tool: "replan",
+        result: JSON.stringify({
+          dispatch: w.dispatch,
+          driver: w.assignment?.id,
+          eta: w.plan?.eta,
+          financials: w.financials,
+        }),
+      });
+      delete w.dispatch;
+      // Revised TMS appointments cover the remaining leg from the new pickup.
+      w.delayMinutes = 0;
+    }
+    w.manifest = proposal.manifest;
+    w.phases = timeline();
+    w.declined = [];
+    delete w.assignment;
+    delete w.offer;
+    delete w.plan;
+    delete w.financials;
+    delete run.authorization;
+    if (w.factory)
+      w.factory = { sessionId: w.factory.sessionId, requiresApproval: w.factory.requiresApproval };
+    enter(w, 1);
+    run.step = "intake";
+  }
+}
+
+async function handle(run: Run, team: Collaboration, event: Action) {
+  const { w } = run;
+  switch (event.type) {
+    case "driver":
+      return respond(run, team, event);
+    case "reconcile_dispatch": {
+      const issue = transitHold(w)!;
+      issue.status = "resolved";
+      issue.resolvedAt = Date.now();
+      w.dispatch!.reconciliation = event;
+      scheduleDispatch(w, event.appliedAt);
+      w.phases[5].status = "running";
+      w.status = "in_transit";
+      w.activity.push({
+        at: issue.resolvedAt,
+        phase: 6,
+        agent: "coordinator",
+        tool: "tms.reconcileDispatch",
+        result: JSON.stringify(event),
+      });
+      await notify(run, team, issue);
+      return;
+    }
+    case "deliver":
+      deliver(w, event);
+      run.step = "close";
+      return;
+    case "revise":
+    case "disruption":
+      return resolve(
+        run,
+        team,
+        assess(
+          w,
+          active(w),
+          event,
+          event.type === "revise" ? "Revalidate and replan shipment" : event.reason,
+        ),
+      );
+    case "decision": {
+      const item = w.exceptions.at(-1)!;
+      item.decision = event;
+      item.status = event.approved ? "resolved" : "rejected";
+      item.resolvedAt = Date.now();
+      return resolve(run, team, item);
+    }
+  }
+}
+
+// One durable transition at a time. An uncommitted transition can be replayed.
+export async function advance(run: Run, team: Collaboration) {
+  const { w } = run;
+  if (run.event) {
+    await handle(run, team, run.event);
+    delete run.event;
+    return;
+  }
+  switch (run.step) {
+    case "launch": {
+      w.factory!.sessionId = await team.factory!.start(w);
+      w.activity.push({
+        phase: 1,
+        agent: "coordinator",
+        at: Date.now(),
+        tool: "factory.createWorkstream",
+        result: w.factory!.sessionId,
+      });
+      run.step = "intake";
+      return;
+    }
+    case "intake": {
+      const issues = intake(w);
+      if (issues.length) return hold(run, team, 1, issues);
+      await team.publish(run, 1, "intake", "Manifest validated");
+      finish(w, 1, "manifest");
+      enter(w, 2);
+      run.step = "plan";
+      return;
+    }
+    case "plan": {
+      const issues = await plan(run, team);
+      if (issues.length) return hold(run, team, 2, issues);
+      if (w.factory) await team.update(w, 2, planningPrompt(w));
+      finish(w, 2, "plan");
+      enter(w, 3);
+      enter(w, 4);
+      run.step = "offer";
+      return;
+    }
+    case "offer":
+      return offer(run, team);
+    case "review": {
+      const factory = w.factory!;
+      const deadline = factory.requestedAt! + reviewTimeout;
+      const report =
+        Date.now() < deadline
+          ? await team.factory!.review(factory.sessionId!, factory.requestId!)
+          : undefined;
+      const timely = Date.now() < deadline;
+      if (!report && timely) return;
+      factory.review = timely && report ? report : "HOLD Review timed out";
+      if (factory.review.startsWith("HOLD")) factory.requiresApproval = true;
+      w.activity.push({
+        at: Date.now(),
+        agent: "coordinator",
+        phase: 5,
+        tool: "factory.review",
+        result: factory.review,
+      });
+      run.step = "dispatch";
+      return;
+    }
+    case "notify_timing_hold":
+      await notify(run, team, transitHold(w)!);
+      w.status = "needs_input";
+      run.step = "idle";
+      return;
+    case "expired":
+      record(w, 5, 7, "TMS dispatch expired", "blocked");
+      return hold(run, team, 5, [
+        "Dispatch deadline passed before the TMS applied it. Replan shipment",
+      ]);
+    case "dispatch":
+    case "authorize":
+      return dispatch(run, team);
+    case "close":
+      await close(run, team);
+      run.step = "idle";
+      return;
+    case "idle":
+      throw new Error("No active step");
+  }
+}
