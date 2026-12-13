@@ -6,7 +6,7 @@ import { csrf } from "hono/csrf";
 import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import { boardMode, channel, startBoard, team } from "./board.ts";
-import { workerConfigured } from "./bridge.ts";
+import { retryDeferred, workerConfigured } from "./bridge.ts";
 import {
   closeDb,
   createShipment,
@@ -201,7 +201,13 @@ const server = serve({ fetch: app.fetch, port, hostname }, () => {
   );
 });
 
+const retries = setInterval(() => {
+  if (workerConfigured)
+    void retryDeferred().catch((error) => console.error("Deferred event retry failed", error));
+}, 1000);
+
 function shutdown() {
+  clearInterval(retries);
   server.close();
   if ("closeAllConnections" in server) server.closeAllConnections();
   closeDb();

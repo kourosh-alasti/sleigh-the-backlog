@@ -11,7 +11,7 @@ import type {
   Stock,
   Vehicle,
 } from "./db.ts";
-import { eventTypes } from "./events.ts";
+import { eventDriver, eventTypes } from "./events.ts";
 import type { Field } from "./events.ts";
 import { clock, dateTime, money } from "./format.ts";
 import type { PlatformUpdate } from "./gateway.ts";
@@ -413,6 +413,7 @@ export function eventPanel(s: ShipmentRow, returnTo: string) {
             <form method="post" action="/simulator/fire" class="inline">
               <input type="hidden" name="shipmentId" value="${s.id}" />
               <input type="hidden" name="type" value="${type}" />
+              ${type.startsWith("driver.") ? html`<input type="hidden" name="driverId" value="${eventDriver(s) ?? ""}" />` : ""}
               <input type="hidden" name="returnTo" value="${returnTo}" />
               ${(definition.fields as Field[]).map(
                 (field) => html`<label><span>${field.label}</span>${fieldInput(field, s)}</label>`,
@@ -467,6 +468,7 @@ function platformSection(s: ShipmentRow) {
               <form method="post" action="/simulator/fire" class="inline" style="margin-top:6px">
                 <input type="hidden" name="shipmentId" value="${s.id}" />
                 <input type="hidden" name="returnTo" value="/shipments/${s.id}" />
+                <input type="hidden" name="driverId" value="${p.offer.id}" />
                 <button name="type" value="driver.accepted">Driver accepts</button>
                 <button name="type" value="driver.declined" class="light">Driver declines</button>
               </form>

@@ -28,7 +28,12 @@ Open `http://127.0.0.1:3200/simulator` and press **Create demo shipment**. Data 
   "shipmentId": "SHP-10482",
   "occurredAt": "2026-12-13T21:21:50.810Z",
   "source": "simulator",
-  "data": { "delayMinutes": 120, "expenseCents": 0, "reason": "Previous delivery running late" }
+  "data": {
+    "driverId": "drv-chen",
+    "delayMinutes": 120,
+    "expenseCents": 0,
+    "reason": "Previous delivery running late"
+  }
 }
 ```
 
@@ -41,6 +46,10 @@ Open `http://127.0.0.1:3200/simulator` and press **Create demo shipment**. Data 
 | `pallet.updated`                     | units per pallet | `revise`                       |
 | `destination.changed`                | destination      | `revise`                       |
 | `shipment.delivered`                 | —                | `deliver`                      |
+
+Driver replies require the displayed offer’s `driverId`. Delays capture the pending offer or assigned driver when emitted. The watcher rejects stale driver IDs. An expedited quote requires both `expediteDollars` and `expediteMinutes` as nonnegative whole numbers. Omit either to send a delay without a quote.
+
+The bridge saves events blocked by Factory polling as `deferred` and retries them against fresh worker state, including after a restart. Check the event log for the final outcome.
 
 Scripts can emit an event without the page:
 

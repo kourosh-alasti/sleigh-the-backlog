@@ -123,6 +123,16 @@ export class Worker {
   send(id: string, version: number, event: Action) {
     const run = this.read(id);
     if (!run) return;
+    // Replays after an ambiguous bridge acknowledgement must not add the delay twice.
+    if (
+      event.type === "disruption" &&
+      event.sourceEventId &&
+      run.w.exceptions.some(
+        ({ proposal }) =>
+          proposal.type === "disruption" && proposal.sourceEventId === event.sourceEventId,
+      )
+    )
+      return run.w;
     if (run.w.version !== version || this.busy.has(id))
       throw new Conflict("Shipment changed or busy. Refresh before retrying");
     accept(run, event);
@@ -189,7 +199,14 @@ export class Worker {
       if (this.stopped) return;
       // A Factory call or a pending TMS write can outlive the pickup window.
       // Re-enter planning from the last committed state before sending any stock request.
-      if (run.step === "plan" && next.step === "offer" && !reservationFeasible(next.w)) {
+      if (
+        run.step === "plan" &&
+        (next.step === "offer" || next.inquiry?.kind === "planning") &&
+        !reservationFeasible(next.w)
+      ) {
+        delete run.inquiry;
+        delete run.w.plan;
+        delete run.preferred;
         if (run.pendingTms) {
           delete run.pendingTms;
           run.operationId = randomUUID();
@@ -204,7 +221,7 @@ export class Worker {
       else {
         if (
           next.w.source === "tms" &&
-          next.inquiry?.kind !== "exception" &&
+          !next.inquiry &&
           (next.w.status !== "running" || run.step === "plan" || run.event)
         ) {
           const recovering = !!run.pendingTms;

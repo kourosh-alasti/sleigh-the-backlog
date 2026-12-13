@@ -622,3 +622,68 @@ test("approval cannot issue a replacement after the pickup window expires", asyn
   assert.equal(w.expenseCents, 0);
   assert.equal(w.dispatch, undefined);
 });
+
+test("a stale Factory preference falls back to a qualified driver and gates dispatch", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const input = example();
+  input.manifest.pickup!.to = new Date(now + 25 * 60000).toISOString();
+  const team = new Collaboration(shipmentBoard("memory"), {
+    async start() {
+      return "s";
+    },
+    async send() {},
+    async review(_s, _key, investigation) {
+      if (!investigation) return "PASS reviewed";
+      now += 2 * 60000;
+      return JSON.stringify({
+        ...report,
+        proposals: [{ id: "offer_1", reasoning: "Preferred" }],
+        recommendedId: "offer_1",
+      });
+    },
+  });
+  const { w, drive } = setup(input, team);
+  await drive();
+  assert.equal(w.offer?.id, "d1");
+  assert.equal(w.factory?.requiresApproval, true);
+  await drive(confirm);
+  assert.equal(w.status, "awaiting_approval");
+  assert.equal(w.dispatch, undefined);
+});
+
+test("proof supersedes a duty hold while the Factory investigation is still pending", async () => {
+  const input = example();
+  input.manifest.drivers![0].remainingMinutes = 520;
+  const team = new Collaboration(shipmentBoard("memory"), {
+    async start() {
+      return "s";
+    },
+    async send() {},
+    async review(_s, _key, investigation) {
+      return investigation ? JSON.stringify(planningReport) : "PASS reviewed";
+    },
+  });
+  const { w, run, drive } = setup(input, team);
+  await drive();
+  await drive(confirm);
+  accept(run, { ...traffic, delayMinutes: 20 });
+  await advance(run, team);
+  const proof = {
+    type: "deliver",
+    proof: "POD",
+    received: [{ sku: "BOX", quantity: 120, damaged: 0 }],
+    detentionCents: 0,
+    additionalCents: 0,
+  } as const;
+  assert.throws(
+    () => accept(run, { ...proof, received: [{ sku: "BOX", quantity: 121, damaged: 0 }] }),
+    Conflict,
+  );
+  assert.equal(run.inquiry?.kind, "exception");
+  await drive({ ...proof, received: [...proof.received] });
+  assert.equal(run.inquiry, undefined);
+  assert.equal(w.status, "closed");
+  assert.equal(w.exceptions.at(-1)?.status, "superseded");
+  assert.equal(w.expenseCents, 0);
+});

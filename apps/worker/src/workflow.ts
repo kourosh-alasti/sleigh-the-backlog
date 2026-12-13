@@ -79,7 +79,10 @@ export function accept(run: Run, event: Action) {
     w.status = "running";
     return;
   }
-  if (w.status === "closed" || w.status === "failed" || run.event || run.pendingTms || run.inquiry)
+  const deliveryDuringHold =
+    event.type === "deliver" && run.inquiry?.kind === "exception" && transitHold(w);
+  if (run.inquiry && !deliveryDuringHold) throw new Conflict("Factory investigation pending");
+  if (w.status === "closed" || w.status === "failed" || run.event || run.pendingTms)
     throw new Conflict("Workstream unavailable");
   if (w.status === "awaiting_approval") {
     if (event.type !== "decision" || w.exceptions.at(-1)?.id !== event.exceptionId)
@@ -129,7 +132,7 @@ export function accept(run: Run, event: Action) {
     if (w.status !== "awaiting_response" || event.driverId !== w.offer?.id)
       throw new Conflict("No matching offer");
   } else if (event.type === "deliver") {
-    const held = w.status === "needs_input" && transitHold(w);
+    const held = deliveryDuringHold || (w.status === "needs_input" && transitHold(w));
     if (!w.dispatch || w.delivery || (w.status !== "in_transit" && !held))
       throw new Conflict("No active dispatch for delivery");
     const seen = new Set<string>();
@@ -155,6 +158,7 @@ export function accept(run: Run, event: Action) {
     const phase = active(w);
     run.resume = { status: w.status, phaseStatus: w.phases[phase - 1].status };
   }
+  if (deliveryDuringHold) delete run.inquiry;
   run.event = event;
   w.status = "running";
 }
@@ -174,11 +178,25 @@ async function hold(run: Run, team: Collaboration, id: PhaseId, errors: string[]
   await investigate(run, team, item);
 }
 
-async function offer(run: Run, team: Collaboration, preferred?: string) {
+async function offer(run: Run, team: Collaboration, replacement?: string) {
   const { w } = run;
   const now = Date.now();
   const candidates = eligible(w, now);
-  const driver = preferred ? candidates.find((d) => d.id === preferred) : candidates[0];
+  const recommended = candidates.find((d) => d.id === run.preferred);
+  if (run.preferred && !recommended) {
+    w.factory!.requiresApproval = true;
+    await team.publish(
+      run,
+      4,
+      "coordinator",
+      "Factory recommendation expired. Rechecking available drivers. Manual dispatch review required.",
+    );
+  }
+  delete run.preferred;
+  // An operator approved one specific replacement, never silently substitute another.
+  const driver = replacement
+    ? candidates.find((d) => d.id === replacement)
+    : (recommended ?? candidates[0]);
   w.plan!.candidates = candidates.map((d) => d.id);
   if (!driver) {
     record(
@@ -537,10 +555,22 @@ async function handle(run: Run, team: Collaboration, event: Action) {
   }
 }
 
+function finishPlanning(run: Run) {
+  finish(run.w, 2, "plan");
+  enter(run.w, 3);
+  enter(run.w, 4);
+  run.step = "offer";
+}
+
 // One durable transition at a time. An uncommitted transition can be replayed.
 export async function advance(run: Run, team: Collaboration) {
   const { w } = run;
-  if (run.inquiry) return collectInvestigation(run, team);
+  if (run.inquiry) {
+    const planning = run.inquiry.kind === "planning";
+    await collectInvestigation(run, team);
+    if (planning && !run.inquiry) finishPlanning(run);
+    return;
+  }
   if (run.event) {
     await handle(run, team, run.event);
     delete run.event;
@@ -571,18 +601,11 @@ export async function advance(run: Run, team: Collaboration) {
     case "plan": {
       const issues = await plan(run, team);
       if (issues.length) return hold(run, team, 2, issues);
-      if (w.factory && w.plan!.candidates.length) await investigatePlans(run, team);
-      finish(w, 2, "plan");
-      enter(w, 3);
-      enter(w, 4);
-      run.step = "offer";
-      return;
+      if (w.factory && w.plan!.candidates.length) return investigatePlans(run, team);
+      return finishPlanning(run);
     }
-    case "offer": {
-      const preferred = run.preferred;
-      delete run.preferred;
-      return offer(run, team, preferred);
-    }
+    case "offer":
+      return offer(run, team);
     case "review": {
       const factory = w.factory!;
       const deadline = factory.requestedAt! + reviewTimeout;

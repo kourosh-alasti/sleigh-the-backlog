@@ -106,6 +106,7 @@ export const eventSchema = z.discriminatedUnion("type", [
     type: z.literal("disruption"),
     reason: text,
     driverDelay: z.boolean().optional(),
+    sourceEventId: text.optional(),
     expedited: z.strictObject({ delayMinutes: minutes, expenseCents: cents }).optional(),
     delayMinutes: minutes,
     expenseCents: cents,

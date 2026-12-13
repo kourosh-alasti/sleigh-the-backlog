@@ -647,7 +647,12 @@ test("replaying a Board operation only reuses unchanged reports", async (t) => {
   assert.equal((await board.channel(w.channel).messages()).messages.length, 2);
 });
 
-for (const interruption of ["Factory retry", "slow Factory update", "TMS retry"]) {
+for (const interruption of [
+  "Factory retry",
+  "slow Factory update",
+  "Factory polling",
+  "TMS retry",
+]) {
   test(`expired pickup during ${interruption} sends a planning hold without reservations`, async (t) => {
     let now = Date.now();
     t.mock.method(Date, "now", () => now);
@@ -665,6 +670,7 @@ for (const interruption of ["Factory retry", "slow Factory update", "TMS retry"]
         if (interruption === "slow Factory update") now += 120 * 60000;
       },
       async review() {
+        if (interruption === "Factory polling") now += 120 * 60000;
         return "PASS";
       },
     });
@@ -686,7 +692,7 @@ for (const interruption of ["Factory retry", "slow Factory update", "TMS retry"]
     t.after(() => worker.close());
     await worker.importShipment(id);
     let result = await settled(worker, id);
-    if (interruption !== "slow Factory update") {
+    if (interruption === "Factory retry" || interruption === "TMS retry") {
       assert.equal(result.status, "failed");
       now += 120 * 60000;
       worker.send(id, result.version, { type: "retry" });
@@ -702,13 +708,15 @@ for (const interruption of ["Factory retry", "slow Factory update", "TMS retry"]
     assert.equal(hold.plan, undefined);
     assert.equal(hold.offer, undefined);
     assert.match(hold.exception!.reason, /Appointment windows unreachable/);
-    const report = result.activity.find((a) => a.agent === "scheduling" && a.boardId)!;
+    const report = result.activity.findLast((a) => a.agent === "scheduling" && a.boardId)!;
     assert.match(report.result, /Appointment windows unreachable/);
     const { messages } = await board.channel(result.channel).messages();
     assert.equal(messages.filter((m) => m.text.includes("Pickup confirmed")).length, 2);
     assert.ok(messages.some((m) => m.id === report.boardId && m.text === report.result));
-    if (interruption !== "TMS retry")
-      assert.equal(messages.filter((m) => m.text.includes("Warehouse available")).length, 1);
+    assert.equal(
+      messages.filter((m) => m.text.includes("Warehouse available")).length,
+      interruption === "Factory polling" || interruption === "TMS retry" ? 2 : 1,
+    );
   });
 }
 
@@ -888,4 +896,26 @@ test("restart resumes the same Factory investigation and applies the recommended
   assert.equal(updated.expenseCents, 14000);
   assert.equal(updated.delayMinutes, 15);
   assert.throws(() => worker.send(id, updated.version, decision));
+});
+
+test("replaying an acknowledged Board delay cannot add the incident twice", async (t) => {
+  const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")), 1);
+  t.after(() => worker.close());
+  const id = "duplicate-delay";
+  worker.create(shipmentSchema.parse(example(id)));
+  const offered = await settled(worker, id);
+  const event = {
+    type: "disruption",
+    sourceEventId: "evt-123",
+    reason: "Traffic",
+    delayMinutes: 10,
+    expenseCents: 500,
+  } as const;
+  worker.send(id, offered.version, event);
+  const updated = await settled(worker, id);
+  const replay = worker.send(id, updated.version, event)!;
+  assert.equal(replay.version, updated.version);
+  assert.equal(replay.delayMinutes, 10);
+  assert.equal(replay.expenseCents, 500);
+  assert.equal(replay.exceptions.length, 1);
 });

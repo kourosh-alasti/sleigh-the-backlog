@@ -1,13 +1,13 @@
-import { workerClient } from "@sleigh/workstreams";
-import { get, run } from "./db.ts";
-import { toCommand } from "./events.ts";
+import { WorkerError, workerClient } from "@sleigh/workstreams";
+import { all, get, run, type EventRow } from "./db.ts";
+import { isEventType, toCommand } from "./events.ts";
 import type { TmsEvent } from "./events.ts";
 
 const url = process.env.WORKER_URL;
 const client = url ? workerClient(url, process.env.WORKER_TOKEN) : undefined;
 export const workerConfigured = Boolean(client);
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+class Deferred extends Error {}
 
 async function send(event: TmsEvent) {
   if (!client) throw new Error("WORKER_URL is not set");
@@ -15,29 +15,36 @@ async function send(event: TmsEvent) {
     const w = await client.importShipment(event.shipmentId);
     return "Workstream started (" + w.status + ")";
   }
-  // The worker refuses commands while it is in the middle of a step, which
-  // only lasts a moment, so retry briefly before reporting the refusal.
-  for (let attempt = 0; ; attempt++) {
-    const w = await client.get(event.shipmentId);
-    try {
-      const next = await client.send(event.shipmentId, w.version, toCommand(event, w));
-      return "Accepted (" + next.status + ")";
-    } catch (error) {
-      const busy = error instanceof Error && /busy|unavailable/i.test(error.message);
-      if (!busy || attempt >= 10) throw error;
-      await sleep(300);
-    }
+  const w = await client.get(event.shipmentId);
+  // A delay reported during initial planning has no live offer to validate yet.
+  if (event.type === "driver.delayed" && w.status === "running" && !w.offer && !w.assignment)
+    throw new Deferred("Waiting for driver selection");
+  try {
+    const next = await client.send(event.shipmentId, w.version, toCommand(event, w));
+    return "Accepted (" + next.status + ")";
+  } catch (error) {
+    if (
+      error instanceof WorkerError &&
+      error.status === 409 &&
+      (/Factory investigation pending|changed or busy/.test(error.message) ||
+        (w.status === "running" && /Workstream unavailable/.test(error.message)))
+    )
+      throw new Deferred("Waiting for the worker to finish its current step");
+    throw error;
   }
 }
 
-// Hands one event that arrived on the board to the worker and records the
-// outcome next to the event in the TMS event log. Never throws: a refusal by
-// the worker is a result to show, not something to retry.
-//
-// The board runs the watcher again if a later step (such as posting the
-// reply) fails. A recorded outcome is returned as is in that case, so the
-// same event is never sent to the worker twice.
-export async function deliver(event: TmsEvent) {
+// A watcher replay can race the retry timer. Share one delivery per event.
+const active = new Map<string, Promise<{ status: string; detail: string }>>();
+export function deliver(event: TmsEvent) {
+  const existing = active.get(event.id);
+  if (existing) return existing;
+  const pending = recordDelivery(event).finally(() => active.delete(event.id));
+  active.set(event.id, pending);
+  return pending;
+}
+
+async function recordDelivery(event: TmsEvent) {
   const known = get<{ worker_status: string; worker_detail: string | null }>(
     "SELECT worker_status, worker_detail FROM events WHERE id = ?",
     event.id,
@@ -60,9 +67,16 @@ export async function deliver(event: TmsEvent) {
   try {
     detail = await send(event);
   } catch (error) {
-    status = "rejected";
+    // A temporary outage during a retry must not turn a saved event into a refusal.
+    const transient =
+      error instanceof TypeError || (error instanceof WorkerError && error.status >= 500);
+    status =
+      error instanceof Deferred || (known?.worker_status === "deferred" && transient)
+        ? "deferred"
+        : "rejected";
     detail = error instanceof Error ? error.message.slice(0, 300) : "Unknown error";
   }
+  if (known?.worker_status === status && known.worker_detail === detail) return { status, detail };
   run(
     "UPDATE events SET worker_status = ?, worker_detail = ? WHERE id = ?",
     status,
@@ -70,4 +84,23 @@ export async function deliver(event: TmsEvent) {
     event.id,
   );
   return { status, detail };
+}
+
+// The event log survives a process restart. Re-read the shipment on each
+// attempt so a replacement can never inherit an earlier driver's reply.
+export async function retryDeferred() {
+  const rows = all<EventRow>(
+    "SELECT * FROM events WHERE worker_status = 'deferred' ORDER BY at, rowid",
+  );
+  for (const row of rows) {
+    if (!isEventType(row.type)) continue;
+    await deliver({
+      id: row.id,
+      shipmentId: row.shipment_id,
+      type: row.type,
+      source: row.source,
+      occurredAt: new Date(row.at).toISOString(),
+      data: JSON.parse(row.data),
+    });
+  }
 }
