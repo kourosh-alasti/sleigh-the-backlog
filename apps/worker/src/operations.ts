@@ -98,6 +98,20 @@ export function eligible(w: Workstream, now: number) {
     .sort((a, b) => a.distanceMiles - b.distanceMiles || a.payCents - b.payCents);
 }
 
+// Even if no driver currently qualifies, include the approach to pickup when
+// testing physical feasibility. Phase 4 handles availability and duty holds.
+function planningDistance(w: Workstream, preferred?: Driver) {
+  if (preferred) return preferred.distanceMiles;
+  const load = freight(w.manifest);
+  const compatible = w.manifest.drivers.filter((d) => fits(d, load, w.manifest.trailer));
+  return compatible.length ? Math.min(...compatible.map((d) => d.distanceMiles)) : 0;
+}
+
+export function reservationFeasible(w: Workstream) {
+  const preferred = w.manifest.drivers.find((d) => d.id === w.plan?.candidates[0]);
+  return schedule(w.manifest, planningDistance(w, preferred), w.delayMinutes, Date.now()).feasible;
+}
+
 export async function plan(operation: Operation, team: Collaboration) {
   const { w } = operation;
   const m = w.manifest;
@@ -106,7 +120,7 @@ export async function plan(operation: Operation, team: Collaboration) {
   const candidates = eligible(w, now);
   const { pickupAt, eta, travelMinutes, feasible } = schedule(
     m,
-    candidates[0]?.distanceMiles ?? 0,
+    planningDistance(w, candidates[0]),
     w.delayMinutes,
     now,
   );
@@ -145,13 +159,15 @@ export async function plan(operation: Operation, team: Collaboration) {
       check(feasible, new Date(eta).toISOString(), "Appointment windows unreachable"),
     ],
   };
+  const reports = Object.entries(jobs).map(([agent, run]) => ({ agent, findings: run() }));
   const ids = await Promise.all(
-    Object.entries(jobs).map(([agent, run]) =>
-      team.publish(operation, 2, agent, JSON.stringify(run())),
+    reports.map(({ agent, findings }) =>
+      team.publish(operation, 2, agent, JSON.stringify(findings)),
     ),
   );
-  const reports = await team.collect(w, ids);
-  const findings = reports.flatMap((text): ReturnType<typeof check>[] => JSON.parse(text));
+  // Verify the published evidence before acting on this attempt's calculations.
+  await team.collect(w, ids);
+  const findings = reports.flatMap((report) => report.findings);
   findings.forEach(({ ok, result }, i) => record(w, 2, i, result, ok ? "completed" : "blocked"));
   const errors = findings.filter((f) => !f.ok).map((f) => f.result);
   if (!errors.length)

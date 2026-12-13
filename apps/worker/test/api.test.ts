@@ -598,7 +598,7 @@ test("a worker clock rollback preserves the raw receipt and permits verification
   assert.equal(dispatches, 1);
 });
 
-test("replaying a Board operation uses the original report even if the estimate changes", async (t) => {
+test("replaying a Board operation only reuses unchanged reports", async (t) => {
   const board = shipmentBoard("memory");
   const team = new Collaboration(board);
   const worker = new Worker(":memory:", team, 1000);
@@ -611,16 +611,122 @@ test("replaying a Board operation uses the original report even if the estimate 
     { w: before, operationId: "original" },
     2,
     "scheduling",
-    "ETA 10:01",
+    "ETA 10:00",
   );
   assert.equal(replayed, original);
   assert.deepEqual(before.activity, w.activity);
   const fresh = await team.publish(
-    { w: before, operationId: "replan" },
+    { w: structuredClone(worker.get("reports")!), operationId: "original" },
     2,
     "scheduling",
     "ETA 10:01",
   );
   assert.notEqual(fresh, original);
   assert.equal((await board.channel(w.channel).messages()).messages.length, 2);
+});
+
+for (const interruption of ["Factory retry", "slow Factory update", "TMS retry"]) {
+  test(`expired pickup during ${interruption} sends a planning hold without reservations`, async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const id = "expired-pickup";
+    const input = example(id);
+    const board = shipmentBoard("memory");
+    let planningUpdates = 0;
+    const team = new Collaboration(board, {
+      async start() {
+        return "session";
+      },
+      async send(_session, text) {
+        if (!text.startsWith("Intake complete.") || ++planningUpdates > 1) return;
+        if (interruption === "Factory retry") throw new Error("Factory unavailable");
+        if (interruption === "slow Factory update") now += 120 * 60000;
+      },
+      async review() {
+        return "PASS";
+      },
+    });
+    const updates: {
+      status: string;
+      plan?: Workstream["plan"];
+      offer?: Workstream["offer"];
+      exception?: Workstream["exceptions"][number];
+    }[] = [];
+    const tms = httpTms("https://example.invalid/", "token", async (url, init) => {
+      const request = new Request(url, init);
+      if (request.method === "GET") return Response.json(input);
+      const update = await request.json();
+      updates.push(update);
+      if (interruption === "TMS retry" && update.plan) return new Response(null, { status: 503 });
+      return new Response(null, { status: 204 });
+    });
+    const worker = new Worker(":memory:", team, 1, tms);
+    t.after(() => worker.close());
+    await worker.importShipment(id);
+    let result = await settled(worker, id);
+    if (interruption !== "slow Factory update") {
+      assert.equal(result.status, "failed");
+      now += 120 * 60000;
+      worker.send(id, result.version, { type: "retry" });
+      result = await settled(worker, id);
+    }
+    assert.equal(result.status, "needs_input");
+    assert.equal(result.plan, undefined);
+    assert.equal(result.exceptions.at(-1)?.phase, 2);
+    assert.equal(planningUpdates, 1);
+    assert.equal(updates.length, interruption === "TMS retry" ? 2 : 1);
+    const hold = updates.at(-1)!;
+    assert.equal(hold.status, "needs_input");
+    assert.equal(hold.plan, undefined);
+    assert.equal(hold.offer, undefined);
+    assert.match(hold.exception!.reason, /Appointment windows unreachable/);
+    const report = result.activity.find((a) => a.agent === "scheduling" && a.boardId)!;
+    assert.match(report.result, /Appointment windows unreachable/);
+    const { messages } = await board.channel(result.channel).messages();
+    assert.equal(messages.filter((m) => m.text.includes("Pickup confirmed")).length, 2);
+    assert.ok(messages.some((m) => m.id === report.boardId && m.text === report.result));
+    if (interruption !== "TMS retry")
+      assert.equal(messages.filter((m) => m.text.includes("Warehouse available")).length, 1);
+  });
+}
+
+test("a lost Board acknowledgement followed by a different preferred driver refreshes the offer and costs", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const input = example("offers");
+  input.manifest.pickup!.from = new Date(now + 60 * 60000).toISOString();
+  input.manifest.drivers![0].remainingMinutes = 530;
+  const board = shipmentBoard("memory");
+  const team = new Collaboration(board);
+  const publish = team.publish.bind(team);
+  let first = true;
+  t.mock.method(team, "publish", async (...args: Parameters<typeof publish>) => {
+    const result = await publish(...args);
+    if (first && args[1] === 4 && args[2] === "driver") {
+      first = false;
+      throw new Error("Lost Board acknowledgement");
+    }
+    return result;
+  });
+  const worker = new Worker(":memory:", team, 1);
+  t.after(() => worker.close());
+  worker.create(shipmentSchema.parse(input));
+  const failed = await settled(worker, input.shipmentId);
+  assert.equal(failed.status, "failed");
+  now += 40 * 60000;
+  worker.send(input.shipmentId, failed.version, { type: "retry" });
+  const result = await settled(worker, input.shipmentId);
+  assert.equal(result.status, "awaiting_response");
+  assert.equal(result.offer!.id, "d1");
+  assert.equal(result.offer!.payCents, 65000);
+  const offer = result.activity.find((a) => a.agent === "driver" && a.boardId)!;
+  assert.equal(offer.result, "Request confirmation from d1 for 65000 cents");
+  const finance = result.activity.find((a) => a.agent === "finance" && a.boardId)!;
+  assert.deepEqual(JSON.parse(finance.result), result.financials);
+  assert.equal(result.financials!.driverCents, 65000);
+  const { messages } = await board.channel(result.channel).messages();
+  const offers = messages.filter((m) => m.text.startsWith("Request confirmation"));
+  assert.equal(offers.length, 2);
+  assert.ok(offers.some((m) => m.text === "Request confirmation from d2 for 70000 cents"));
+  assert.ok(offers.some((m) => m.id === offer.boardId && m.text === offer.result));
 });

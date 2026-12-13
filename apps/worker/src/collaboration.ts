@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   createFactoryClient,
   createWorkstream,
@@ -128,16 +129,20 @@ export class Collaboration {
   async publish({ w, operationId }: Operation, phase: PhaseId, agent: string, text: string) {
     // Failed transitions roll back activity, but retries advance the API version.
     // Count only this agent's posts so parallel agents cannot change the key.
-    // Board returns the original message (including text) on an idempotent replay.
+    // Time-sensitive evidence may change on retry. Only identical posts can replay.
     const ordinal = w.activity.filter(
       (a) => a.boardId && a.phase === phase && a.agent === agent,
     ).length;
+    const id = createHash("sha256")
+      .update(JSON.stringify([operationId, phase, agent, ordinal, text]))
+      .digest("hex");
     const message = await this.board.as(agent).post(w.channel, {
-      id: `${operationId}-post-${phase}-${agent}-${ordinal}`,
+      id,
       text,
       labels: { phase: String(phase) },
       noSync: true,
     });
+    if (message.text !== text) throw new Error("Board returned different evidence");
     w.activity.push({
       at: Date.parse(message.createdAt),
       phase,
@@ -154,12 +159,11 @@ export class Collaboration {
       .as("coordinator")
       .channel(w.channel)
       .messages({ limit: 100 });
-    const results = ids.map((id) => {
+    for (const id of ids) {
       const post = messages.find((m) => m.id === id && !m.deleted);
       if (!post || !w.activity.some((a) => a.boardId === id && a.result === post.text))
         throw new Error("Missing Board evidence");
-      return post.text;
-    });
+    }
     w.activity.push({
       at: Date.now(),
       phase: 2,
@@ -167,7 +171,6 @@ export class Collaboration {
       tool: "board.read",
       result: "Collected " + ids.length + " planning reports",
     });
-    return results;
   }
 
   async update(w: Workstream, phase: PhaseId, text: string) {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { scheduleDispatch } from "./operations.ts";
+import { reservationFeasible, scheduleDispatch } from "./operations.ts";
 import { assess } from "./exceptions.ts";
 import type { Tms } from "./tms.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -160,6 +160,16 @@ export class Worker {
       const next = run.pendingTms ?? structuredClone(run);
       if (!run.pendingTms) await advance(next, this.team);
       if (this.stopped) return;
+      // A Factory call or a pending TMS write can outlive the pickup window.
+      // Re-enter planning from the last committed state before sending any stock request.
+      if (run.step === "plan" && next.step === "offer" && !reservationFeasible(next.w)) {
+        if (run.pendingTms) {
+          delete run.pendingTms;
+          run.operationId = randomUUID();
+        }
+        this.commit(run);
+        return;
+      }
       if (run.step === "review" && !run.event && next.step === "review") this.schedule(run);
       else {
         if (
