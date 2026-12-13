@@ -1,0 +1,29 @@
+apps/tms/src/bridge.ts
+  s_a79e035dd7e200::t_904f46d6ffecd6 40-60
+apps/tms/src/events.ts
+  s_a79e035dd7e200::t_904f46d6ffecd6 113-126,158-166,176,241
+apps/tms/test/events.test.ts
+  s_a79e035dd7e200::t_904f46d6ffecd6 340-393
+apps/tms/README.md
+  s_a79e035dd7e200::t_a41a12bb873052 50
+apps/worker/src/collaboration.ts
+  s_a79e035dd7e200::t_904f46d6ffecd6 111-117
+apps/worker/test/workflow.test.ts
+  s_a79e035dd7e200::t_a41a12bb873052 718-720
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "3839298247899c4f6164d54f971a90bf8087f0f0",
+  "prompts": {},
+  "sessions": {
+    "s_a79e035dd7e200": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a271a3-776e-7ee2-8baa-3622b36dedcc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
