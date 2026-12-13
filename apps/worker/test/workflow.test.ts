@@ -249,3 +249,102 @@ test("review timeouts and shipment-specific expense thresholds fail closed", asy
   assert.equal(w.status, "awaiting_approval");
   assert.equal(w.expenseCents, 0);
 });
+
+test("a detour that exceeds duty through unloading requires replanning, even within policy", async () => {
+  const input = example();
+  input.manifest.drivers![0].remainingMinutes = 520;
+  const { w, run, drive, decision } = setup(input);
+  await drive();
+  await drive(confirm);
+  assert.equal(w.dispatch!.dutyEndsAt, w.dispatch!.at + 520 * 60000);
+  const eta = w.plan!.eta;
+  await drive({ ...traffic, delayMinutes: 20, expenseCents: 0 });
+  assert.equal(w.status, "needs_input");
+  assert.match(w.exceptions.at(-1)!.rules.join(), /duty exceeded/);
+  assert.equal(w.plan!.eta, eta);
+  assert.throws(() => accept(run, decision()), Conflict);
+});
+
+test("before dispatch a detour can consume the destination wait without missing the appointment", async () => {
+  const input = example();
+  const window = Date.now() + 520 * 60000;
+  input.manifest.destination!.from = new Date(window).toISOString();
+  input.manifest.destination!.to = new Date(window + 5 * 60000).toISOString();
+  const { w, drive } = setup(input);
+  await drive();
+  await drive({ ...traffic, delayMinutes: 10, expenseCents: 0 });
+  assert.equal(w.status, "awaiting_response");
+  assert.equal(w.plan!.eta, window);
+  assert.equal(w.exceptions.at(-1)!.projectedEta, window);
+  await drive(confirm);
+  assert.equal(w.plan!.eta, window);
+});
+
+test("an overdue trip escalates even when the old ETA plus delay is still inside the window", async (t) => {
+  const { w, drive, decision } = setup();
+  await drive();
+  await drive(confirm);
+  const now = Date.parse(w.manifest.destination.to!) + 60000;
+  t.mock.method(Date, "now", () => now);
+  await drive({ ...traffic, delayMinutes: 5, expenseCents: 0 });
+  assert.equal(w.status, "awaiting_approval");
+  assert.deepEqual(w.exceptions.at(-1)!.rules, ["Delivery window at risk"]);
+  await drive(decision());
+  assert.equal(w.plan!.eta, now + 5 * 60000);
+});
+
+test("a Factory PASS returned after the persisted deadline cannot authorize dispatch", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const team = new Collaboration(shipmentBoard("memory"), {
+    async start() {
+      return "session";
+    },
+    async send() {},
+    async review() {
+      now += 301000;
+      return "PASS late";
+    },
+  });
+  const { w, drive } = setup(example(), team);
+  await drive();
+  await drive(confirm);
+  assert.equal(w.status, "awaiting_approval");
+  assert.equal(w.dispatch, undefined);
+  assert.match(w.factory!.review!, /timed out/);
+});
+
+test("a pre-dispatch change retires the old Factory PASS and sends updated figures", async () => {
+  const prompts: string[] = [];
+  let passKey = "";
+  const team = new Collaboration(shipmentBoard("memory"), {
+    async start() {
+      return "session";
+    },
+    async send(_session, text) {
+      if (text.startsWith("Review this plan")) prompts.push(text);
+    },
+    async review(_session, key) {
+      return key === passKey ? "PASS valid" : undefined;
+    },
+  });
+  const { run, w, drive } = setup(example(), team);
+  await drive();
+  accept(run, confirm);
+  await advance(run, team);
+  passKey = w.factory!.requestId!;
+  await advance(run, team);
+  assert.equal(w.factory!.review, "PASS valid");
+  accept(run, { ...traffic, delayMinutes: 20, expenseCents: 5000 });
+  await advance(run, team);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /"totalCostCents":137800/);
+  assert.notEqual(w.factory!.requestId, passKey);
+  assert.equal(w.factory!.review, undefined);
+  await advance(run, team);
+  assert.equal(run.step, "review");
+  assert.equal(w.dispatch, undefined);
+  passKey = w.factory!.requestId!;
+  await drive();
+  assert.equal(w.status, "in_transit");
+});

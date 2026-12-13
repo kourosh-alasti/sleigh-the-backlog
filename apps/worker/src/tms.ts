@@ -2,7 +2,7 @@ import { shipmentSchema, type Shipment, type Workstream } from "@sleigh/workstre
 
 export interface Tms {
   load(id: string): Promise<Shipment>;
-  publish(w: Workstream, key: string): Promise<void>;
+  publish(w: Workstream, key: string, dispatching: boolean): Promise<void | "expired">;
 }
 
 // Bridge for a TMS or a driver messaging gateway. A gateway must deduplicate
@@ -23,33 +23,46 @@ export function httpTms(origin: string, token: string, transport: typeof fetch =
       if (shipment.shipmentId !== id) throw new Error("Wrong TMS shipment");
       return shipment;
     },
-    async publish(w, key) {
-      const response = await transport(
-        new URL("shipments/" + encodeURIComponent(w.shipmentId) + "/events", url),
-        {
-          method: "POST",
-          headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
-          redirect: "error",
+    async publish(w, key, dispatching) {
+      // Never replay an expired dispatch as a write. The gateway must atomically
+      // check the key before its deadline and retain the outcome for reconciliation.
+      const events = new URL("shipments/" + encodeURIComponent(w.shipmentId) + "/events", url);
+      if (dispatching && Date.now() > (w.dispatch?.validUntil ?? 0)) {
+        const receipt = await transport(new URL(events.href + "/" + encodeURIComponent(key)), {
+          headers,
           signal: AbortSignal.timeout(10000),
-          body: JSON.stringify({
-            status: w.status,
-            plan: w.plan,
-            offer: w.offer,
-            assignment: w.assignment,
-            instructions: w.assignment
-              ? {
-                  pickup: w.manifest.pickup,
-                  destination: w.manifest.destination,
-                  requirements: w.manifest.requirements,
-                }
-              : undefined,
-            financials: w.financials,
-            dispatch: w.dispatch,
-            delivery: w.delivery,
-            exception: w.exceptions.at(-1),
-          }),
-        },
-      );
+          redirect: "error",
+        });
+        if (receipt.status === 410) return "expired";
+        if (!receipt.ok || (await receipt.json()).applied !== true)
+          throw new Error("Dispatch outcome unknown");
+        return;
+      }
+      const response = await transport(events, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({
+          status: w.status,
+          dispatching,
+          plan: w.plan,
+          offer: w.offer,
+          assignment: w.assignment,
+          instructions: w.assignment
+            ? {
+                pickup: w.manifest.pickup,
+                destination: w.manifest.destination,
+                requirements: w.manifest.requirements,
+              }
+            : undefined,
+          financials: w.financials,
+          dispatch: w.dispatch,
+          delivery: w.delivery,
+          exception: w.exceptions.at(-1),
+        }),
+      });
+      if (dispatching && response.status === 410) return "expired";
       if (!response.ok) throw new Error("TMS update failed");
     },
   };

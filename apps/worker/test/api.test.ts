@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { shipmentSchema, type Workstream } from "@sleigh/workstreams";
+import { shipmentSchema, workerClient, type Workstream } from "@sleigh/workstreams";
 import { api } from "../src/api.ts";
 import { shipmentBoard, Collaboration } from "../src/collaboration.ts";
 import { example } from "../src/example.ts";
@@ -148,3 +148,94 @@ test("live list starts empty and reports new shipments without exposing manifest
   assert.match(value!, /new-shipment/);
   assert.doesNotMatch(value!, /drivers|manifest/);
 });
+
+test("the local demo only accepts loopback hostnames for shipment reads and writes", async (t) => {
+  const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")));
+  t.after(() => worker.close());
+  const app = api(worker);
+  assert.equal((await app.request("http://127.0.0.1:3100/workstreams")).status, 200);
+  assert.equal((await app.request("http://untrusted.invalid/workstreams")).status, 403);
+  assert.equal(
+    (await app.request("/live", { headers: { host: "untrusted.invalid:3100" } })).status,
+    403,
+  );
+  assert.equal(
+    (await app.request("http://untrusted.invalid/workstreams", post(example()))).status,
+    403,
+  );
+  assert.deepEqual(worker.list(), []);
+});
+
+test("client validates ID segments before fetch and retains valid detail routes", async (t) => {
+  const paths: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    paths.push(url.pathname);
+    return Response.json({});
+  });
+  const client = workerClient("http://localhost");
+  for (const bad of [".", "..", "", "/", "%2e"]) {
+    assert.throws(() => client.live(bad));
+    assert.throws(() => client.get(bad));
+    assert.throws(() => client.importShipment(bad));
+    assert.throws(() => client.send(bad, 1, { type: "retry" }));
+  }
+  await client.live("ABC_123-4");
+  assert.deepEqual(paths, ["/workstreams/ABC_123-4/live"]);
+});
+
+for (const applied of [true, false]) {
+  test(
+    "expired dispatch reconciles an " +
+      (applied ? "applied" : "unapplied") +
+      " TMS key after restart",
+    async (t) => {
+      const dir = mkdtempSync(join(tmpdir(), "sleigh-dispatch-"));
+      const file = join(dir, "worker.sqlite");
+      const id = "deadline";
+      const team = new Collaboration(shipmentBoard("memory"));
+      const input = example(id);
+      let key = "";
+      let lookups = 0;
+      let writes = 0;
+      const tms = httpTms("https://example.invalid/", "token", async (url, init) => {
+        const request = new Request(url, init);
+        if (request.url.endsWith("/" + id)) return Response.json(input);
+        if (request.method === "GET") {
+          lookups++;
+          assert.equal(request.url, "https://example.invalid/shipments/deadline/events/" + key);
+          return applied ? Response.json({ applied: true }) : new Response(null, { status: 410 });
+        }
+        const body = await request.json();
+        if (body.status === "in_transit") {
+          writes++;
+          key = request.headers.get("idempotency-key")!;
+          assert.ok(body.dispatch.validUntil < Date.parse(input.manifest.pickup!.to!));
+          return new Response(null, { status: 503 });
+        }
+        return new Response(null, { status: 204 });
+      });
+      let worker = new Worker(file, team, 1, tms);
+      t.after(() => {
+        worker.close();
+        rmSync(dir, { recursive: true, force: true });
+      });
+      await worker.importShipment(id);
+      const offer = await settled(worker, id);
+      worker.send(id, offer.version, { type: "driver", driverId: "d1", accepted: true });
+      const failure = await settled(worker, id);
+      assert.equal(failure.status, "failed");
+      assert.ok(key);
+      const now = Date.now() + 120 * 60000;
+      t.mock.method(Date, "now", () => now);
+      worker.send(id, failure.version, { type: "retry" });
+      worker.close();
+      worker = new Worker(file, team, 1, tms);
+      const result = await settled(worker, id);
+      assert.equal(writes, 1);
+      assert.equal(lookups, 1);
+      assert.equal(result.status, applied ? "in_transit" : "needs_input");
+      assert.equal(!!result.dispatch, applied);
+      if (!applied) assert.match(result.exceptions.at(-1)!.reason, /deadline/);
+    },
+  );
+}

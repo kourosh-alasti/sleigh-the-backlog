@@ -12,6 +12,7 @@ type Step =
   | "offer"
   | "review"
   | "dispatch"
+  | "expired"
   | "authorize"
   | "close"
   | "idle";
@@ -71,6 +72,7 @@ export function accept(run: Run, event: Action) {
       w.status === "needs_input" ||
       run.step === "launch" ||
       run.step === "close" ||
+      run.step === "expired" ||
       run.step === "authorize"
     )
       throw new Conflict("Resolve the active step first");
@@ -203,18 +205,22 @@ async function respond(run: Run, team: Collaboration, event: Extract<Action, { t
   await team.publish(w, 4, "driver", d.id + " accepted. Pickup and delivery instructions issued.");
   finish(w, 4, "assignment");
   enter(w, 5);
-  if (w.factory) {
-    const key = randomUUID();
-    w.factory.requestId = key;
-    w.factory.requestedAt = Date.now();
-    await team.update(w, 5, reviewPrompt(w, key));
-    run.step = "review";
-  } else run.step = "dispatch";
+  if (w.factory) await requestReview(run, team);
+  else run.step = "dispatch";
+}
+
+async function requestReview(run: Run, team: Collaboration) {
+  const { w } = run;
+  const key = randomUUID();
+  w.factory = { sessionId: w.factory!.sessionId, requestId: key, requestedAt: Date.now() };
+  await team.update(w, 5, reviewPrompt(w, key));
+  run.step = "review";
 }
 
 async function dispatch(run: Run, team: Collaboration) {
   const { w } = run;
-  const checks = dispatchChecks(w);
+  const at = Date.now();
+  const { checks, dutyEndsAt, validUntil } = dispatchChecks(w, at);
   const hard = checks.flatMap((ok, i) => (!ok && i !== 5 ? [w.phases[4].tasks[i].name] : []));
   if (hard.length) return hold(run, team, 5, ["Replan required", ...hard]);
   const rules = [];
@@ -230,7 +236,7 @@ async function dispatch(run: Run, team: Collaboration) {
   if (!checks[5]) record(w, 5, 5, "Margin exception approved by " + run.authorization);
   const authorizedBy = run.authorization ?? "policy";
   record(w, 5, 7, authorizedBy);
-  w.dispatch = { at: Date.now(), authorizedBy };
+  w.dispatch = { at, authorizedBy, dutyEndsAt, validUntil };
   await team.publish(w, 5, "coordinator", "Dispatch authorized");
   await team.update(w, 5, "Dispatch authorized. Monitor for reported exceptions.");
   w.activity.push({
@@ -306,9 +312,10 @@ async function close(w: Workstream, team: Collaboration) {
 
 async function resolve(run: Run, team: Collaboration, item: Exception) {
   const { w } = run;
-  await notify(w, team, item);
-  if (item.status === "awaiting_approval") return;
   const proposal = item.proposal;
+  if (proposal.type === "disruption" && item.status === "resolved") applyDisruption(w, item);
+  await notify(w, team, item);
+  if (item.status === "awaiting_approval" || item.status === "needs_input") return;
   if (proposal.type === "dispatch") {
     if (item.status === "rejected")
       return hold(run, team, 5, ["Dispatch declined. Provide a revised manifest"]);
@@ -321,13 +328,13 @@ async function resolve(run: Run, team: Collaboration, item: Exception) {
     w.status = run.resume!.status;
     w.phases[item.phase - 1].status = run.resume!.phaseStatus;
     if (item.status === "resolved") {
-      applyDisruption(w, item);
       await team.publish(
         w,
         item.phase,
         "monitor",
         `Revised ETA: ${w.plan?.eta ?? "pending plan"}. Total extra expense: ${w.expenseCents} cents`,
       );
+      if (w.factory && w.assignment && !w.dispatch) await requestReview(run, team);
     }
   } else if (proposal.type === "revise") {
     for (const issue of w.exceptions) {
@@ -442,9 +449,14 @@ export async function advance(run: Run, team: Collaboration) {
       return offer(run, team);
     case "review": {
       const factory = w.factory!;
-      const report = await team.factory!.review(factory.sessionId!, factory.requestId!);
-      if (!report && Date.now() - factory.requestedAt! < 300_000) return;
-      factory.review = report ?? "HOLD Review timed out";
+      const deadline = factory.requestedAt! + 300_000;
+      const report =
+        Date.now() < deadline
+          ? await team.factory!.review(factory.sessionId!, factory.requestId!)
+          : undefined;
+      const timely = Date.now() < deadline;
+      if (!report && timely) return;
+      factory.review = timely && report ? report : "HOLD Review timed out";
       w.activity.push({
         at: Date.now(),
         agent: "coordinator",
@@ -455,6 +467,11 @@ export async function advance(run: Run, team: Collaboration) {
       run.step = "dispatch";
       return;
     }
+    case "expired":
+      record(w, 5, 7, "TMS dispatch expired", "blocked");
+      return hold(run, team, 5, [
+        "Dispatch deadline passed before the TMS applied it. Replan shipment",
+      ]);
     case "dispatch":
     case "authorize":
       return dispatch(run, team);

@@ -204,11 +204,11 @@ export function analyze(w: Workstream, driver: Driver) {
   finish(w, 3, "financials");
 }
 
-export function dispatchChecks(w: Workstream) {
+export function dispatchChecks(w: Workstream, now: number) {
   const m = w.manifest;
   const p = w.plan!;
   const d = w.assignment!;
-  const s = schedule(m, d.distanceMiles, w.delayMinutes, Date.now());
+  const s = schedule(m, d.distanceMiles, w.delayMinutes, now);
   p.pickupAt = s.pickupAt;
   p.eta = s.eta;
   const checks = [
@@ -228,5 +228,15 @@ export function dispatchChecks(w: Workstream) {
   checks.forEach((ok, i) =>
     record(w, 5, i, ok ? "Verified" : "Failed", ok ? "completed" : "blocked"),
   );
-  return checks;
+  const dutyEndsAt = now + d.remainingMinutes * minute;
+  const latestArrival = Math.min(
+    timestamp(m.destination.to),
+    dutyEndsAt - m.unloadingMinutes * minute,
+  );
+  const latestPickup = Math.min(
+    timestamp(m.pickup.to),
+    latestArrival - (m.loadingMinutes + s.travelMinutes + w.delayMinutes) * minute,
+  );
+  const validUntil = latestPickup - travel(d.distanceMiles, m.averageMph) * minute;
+  return { checks, dutyEndsAt, validUntil };
 }

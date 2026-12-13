@@ -135,8 +135,17 @@ export class Worker {
           run.pendingTms = next;
           this.db.prepare("UPDATE shipments SET data=? WHERE id=?").run(JSON.stringify(run), id);
           if (!this.tms) throw new Error("Missing TMS integration");
-          await this.tms.publish(next.w, run.operationId);
+          const dispatching = !run.w.dispatch && !!next.w.dispatch;
+          const outcome = await this.tms.publish(next.w, run.operationId, dispatching);
           if (this.stopped) return;
+          if (dispatching && outcome === "expired") {
+            delete run.pendingTms;
+            delete run.authorization;
+            run.operationId = randomUUID();
+            run.step = "expired";
+            this.commit(run);
+            return;
+          }
           next.w.version = run.w.version;
           next.w.activity.push({
             at: Date.now(),

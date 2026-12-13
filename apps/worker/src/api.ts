@@ -11,6 +11,14 @@ export function api(worker: Worker, token?: string) {
   const app = new Hono();
   app.get("/health", (c) => c.json({ ok: true }));
   if (token) app.use("*", bearerAuth({ token }));
+  else
+    app.use("*", async (c, next) => {
+      // A loopback listener can still receive browser requests addressed to another host.
+      const host = c.req.header("host") ?? new URL(c.req.url).host;
+      if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?$/i.test(host))
+        return c.json({ error: "Local host required" }, 403);
+      await next();
+    });
   app.use("*", bodyLimit({ maxSize: 256 * 1024 }));
   app.use("*", async (c, next) => {
     c.header("Cache-Control", "private, no-store");

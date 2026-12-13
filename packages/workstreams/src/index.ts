@@ -1,4 +1,5 @@
 export * from "./input.ts";
+import { shipmentSchema } from "./input.ts";
 import type { Action, Driver, Manifest, Shipment, ShipmentEvent, ShipmentInput } from "./input.ts";
 
 export type PhaseId = 1 | 2 | 3 | 4 | 5 | 6 | 7;
@@ -61,6 +62,7 @@ export interface Exception {
   proposal: Proposal;
   expenseCents: number;
   delayMinutes: number;
+  projectedEta?: number;
   rules: string[];
   status: "needs_input" | "awaiting_approval" | "resolved" | "rejected";
   decision?: Extract<Action, { type: "decision" }>;
@@ -99,7 +101,7 @@ export interface Workstream extends Shipment {
   offer?: Driver;
   assignment?: Driver;
   declined: string[];
-  dispatch?: { at: number; authorizedBy: string };
+  dispatch?: { at: number; authorizedBy: string; dutyEndsAt: number; validUntil: number };
   delayMinutes: number;
   expenseCents: number;
   delivery?: Extract<Action, { type: "deliver" }> & {
@@ -118,7 +120,8 @@ export type Summary = Pick<Workstream, "shipmentId" | "version" | "status" | "up
 
 // Server-side client. Forward the stream from an authenticated same-origin route.
 export function workerClient(origin: string, token?: string) {
-  const url = (id: string) => "/workstreams/" + encodeURIComponent(id);
+  const segment = (id: string) => encodeURIComponent(shipmentSchema.shape.shipmentId.parse(id));
+  const url = (id: string) => "/workstreams/" + segment(id);
   async function request(path: string, body?: unknown, signal?: AbortSignal) {
     const response = await fetch(new URL(path, origin), {
       signal,
@@ -139,7 +142,7 @@ export function workerClient(origin: string, token?: string) {
     list: () => json<Summary[]>("/workstreams"),
     get: (id: string) => json<Workstream>(url(id)),
     create: (input: ShipmentInput) => json<Workstream>("/workstreams", input),
-    importShipment: (id: string) => json<Workstream>("/imports/" + encodeURIComponent(id), {}),
+    importShipment: (id: string) => json<Workstream>("/imports/" + segment(id), {}),
     send: (id: string, version: number, event: ShipmentEvent) =>
       json<Workstream>(url(id) + "/events", { version, event }),
     liveList: (signal?: AbortSignal) => request("/live", undefined, signal),

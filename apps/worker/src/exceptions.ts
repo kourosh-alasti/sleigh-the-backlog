@@ -1,7 +1,35 @@
 import { randomUUID } from "node:crypto";
 import type { Exception, PhaseId, Proposal, Workstream } from "@sleigh/workstreams";
 import type { Collaboration } from "./collaboration.ts";
-import { estimate } from "./operations.ts";
+import { estimate, schedule } from "./operations.ts";
+
+function projection(w: Workstream, delayMinutes: number, now: number) {
+  if (!w.plan) return;
+  const m = w.manifest;
+  if (!w.dispatch) {
+    const driver = w.assignment ?? w.offer ?? m.drivers.find((d) => d.id === w.plan!.candidates[0]);
+    return schedule(m, driver?.distanceMiles ?? 0, w.delayMinutes + delayMinutes, now);
+  }
+  // Pickup is fixed after dispatch. Preserve any remaining wait before the
+  // destination opens, and never project an arrival before the report.
+  const physicalArrival =
+    w.plan.pickupAt + (m.loadingMinutes + w.plan.travelMinutes + w.delayMinutes) * 60_000;
+  const arrival = Math.max(
+    physicalArrival,
+    now,
+    w.plan.eta > Date.parse(m.destination.from!) ? w.plan.eta : 0,
+  );
+  return {
+    pickupAt: w.plan.pickupAt,
+    eta: Math.max(Date.parse(m.destination.from!), arrival + delayMinutes * 60_000),
+  };
+}
+
+function exceedsDuty(w: Workstream, eta?: number) {
+  if (!w.dispatch || eta === undefined) return false;
+  const deadline = w.dispatch.dutyEndsAt ?? w.dispatch.at + w.assignment!.remainingMinutes * 60_000;
+  return eta + w.manifest.unloadingMinutes * 60_000 > deadline;
+}
 
 export function assess(
   w: Workstream,
@@ -13,10 +41,15 @@ export function assess(
   const delayMinutes = proposal.type === "disruption" ? proposal.delayMinutes : 0;
   const expenseCents = proposal.type === "disruption" ? proposal.expenseCents : 0;
   const p = w.policy;
+  const createdAt = Date.now();
+  const projectedEta =
+    proposal.type === "disruption" ? projection(w, delayMinutes, createdAt)?.eta : undefined;
+  const needsDriver = exceedsDuty(w, projectedEta);
   if (proposal.type === "disruption") {
     if (delayMinutes > p.maxDelayMinutes) rules.push("Delay above policy");
     if (expenseCents > p.maxExpenseCents) rules.push("Additional expense above policy");
-    if (w.plan && w.plan.eta + delayMinutes * 60000 > Date.parse(w.manifest.destination.to!))
+    if (needsDriver) rules.push("Driver duty exceeded. Replan or reassign");
+    if (projectedEta !== undefined && projectedEta > Date.parse(w.manifest.destination.to!))
       rules.push("Delivery window at risk");
     const driver = w.assignment ?? w.offer;
     if (driver && estimate(w, driver, w.expenseCents + expenseCents).marginPct < p.minimumMarginPct)
@@ -28,7 +61,7 @@ export function assess(
     if (w.assignment && p.approveReassignment) rules.push("Release confirmed assignment");
   }
   const status =
-    proposal.type === "correction"
+    proposal.type === "correction" || needsDriver
       ? "needs_input"
       : rules.length
         ? "awaiting_approval"
@@ -40,11 +73,13 @@ export function assess(
     reason,
     expenseCents,
     delayMinutes,
+    projectedEta,
     rules,
     status,
-    createdAt: Date.now(),
-    alternatives:
-      proposal.type === "disruption"
+    createdAt,
+    alternatives: needsDriver
+      ? ["Replan remaining trip", "Request a replacement driver"]
+      : proposal.type === "disruption"
         ? ["Accept revised cost and ETA", "Decline change and keep current plan"]
         : proposal.type === "correction"
           ? ["Request corrected TMS data", "Replan with updated availability"]
@@ -80,9 +115,26 @@ export async function notify(w: Workstream, team: Collaboration, item: Exception
 }
 
 export function applyDisruption(w: Workstream, item: Exception) {
+  const revised = projection(w, item.delayMinutes, item.createdAt);
+  if (revised && w.plan) {
+    // A delay runs from the report. Waiting for approval must not add it twice.
+    if (item.decision && w.dispatch) revised.eta = Math.max(revised.eta, Date.now());
+    if (item.decision && !w.dispatch)
+      Object.assign(revised, projection(w, item.delayMinutes, Date.now()));
+    item.projectedEta = revised.eta;
+    if (exceedsDuty(w, revised.eta)) {
+      item.rules.push("Driver duty exceeded. Replan or reassign");
+      item.status = "needs_input";
+      item.alternatives = ["Replan remaining trip", "Request a replacement driver"];
+      delete item.resolvedAt;
+      w.status = w.phases[item.phase - 1].status = "needs_input";
+      return;
+    }
+    w.plan.eta = revised.eta;
+    w.plan.pickupAt = revised.pickupAt;
+  }
   w.delayMinutes += item.delayMinutes;
   w.expenseCents += item.expenseCents;
-  if (w.plan) w.plan.eta += item.delayMinutes * 60_000;
   const driver = w.assignment ?? w.offer;
   if (driver) w.financials = estimate(w, driver);
   w.activity.push({
