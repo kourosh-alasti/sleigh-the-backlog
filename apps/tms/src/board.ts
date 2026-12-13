@@ -1,7 +1,7 @@
 import { block, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { deliver } from "./bridge.ts";
-import { describeEvent, eventSchema } from "./events.ts";
+import { describeEvent, eventSchema, isEventType } from "./events.ts";
 import type { TmsEvent } from "./events.ts";
 
 export const channel = process.env.TMS_BOARD_CHANNEL ?? "tms-events";
@@ -21,7 +21,8 @@ const watch = {
       const message = event.message;
       if (event.type !== "message.posted" || !message || message.re !== null) return;
       const data = message.blocks?.find((b: { schema: string }) => b.schema === "tms-event")?.data;
-      if (!data) return;
+      if (!data || typeof data.id !== "string" || typeof data.shipmentId !== "string") return;
+      if (!isEventType(data.type) || typeof data.data !== "object" || data.data === null) return;
       const outcome = await deliver(data as TmsEvent);
       await handle.as("tms").reply(message.id, `Worker ${outcome.status}: ${outcome.detail}`);
     },

@@ -1,7 +1,9 @@
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
+import { basicAuth } from "hono/basic-auth";
 import { bearerAuth } from "hono/bearer-auth";
 import { csrf } from "hono/csrf";
+import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import { boardMode, channel, startBoard, team } from "./board.ts";
 import { workerConfigured } from "./bridge.ts";
@@ -24,7 +26,8 @@ const port = Number(process.env.TMS_PORT ?? 3200);
 const hostname = process.env.TMS_HOST ?? "127.0.0.1";
 // The fallback token only exists so a local demo needs no setup.
 const token = process.env.TMS_TOKEN ?? "local-tms-token";
-if (hostname !== "127.0.0.1" && !process.env.TMS_TOKEN)
+const loopback = hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1";
+if (!loopback && !process.env.TMS_TOKEN)
   throw new Error("Set TMS_TOKEN before listening beyond loopback");
 
 const status = () =>
@@ -66,6 +69,16 @@ app.post("/simulate", bearerAuth({ token }), async (c) => {
 // The board's own routes. A hosted board calls these to wake the watcher.
 app.all("/board/*", (c) => team.fetch(c.req.raw));
 
+// Pages and their forms can create shipments, emit events and reset data.
+// They stay open only for a browser on this machine, for the local demo.
+// Anything else must sign in with the user "tms" and TMS_TOKEN as the
+// password. The Host header is checked too, because a tunnel or proxy can
+// forward outside requests to a loopback listener.
+const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?$/i;
+const signIn = basicAuth({ username: "tms", password: token });
+app.use((c, next) =>
+  loopback && localHost.test(c.req.header("host") ?? "") ? next() : signIn(c, next),
+);
 app.use(secureHeaders());
 app.use(csrf());
 app.use(async (c, next) => {
@@ -174,6 +187,8 @@ app.post("/simulator/reset", (c) => {
 });
 
 app.onError((error, c) => {
+  // Lets the sign-in challenge (401) and similar responses through unchanged.
+  if (error instanceof HTTPException) return error.getResponse();
   console.error(`${c.req.method} ${c.req.path} failed`, error);
   return c.text("TMS error. Check the server log.", 500);
 });

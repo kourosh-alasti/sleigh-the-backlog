@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, at INTEGER, shipment_id 
 CREATE TABLE IF NOT EXISTS gateway (key TEXT PRIMARY KEY, shipment_id TEXT, at INTEGER, status TEXT, dispatching INTEGER, applied_at INTEGER, expired INTEGER);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER);
+CREATE TABLE IF NOT EXISTS gateway_sequence (shipment_id TEXT PRIMARY KEY, highest INTEGER);
 `);
 
 type Param = string | number | null;
@@ -497,6 +498,7 @@ export function resetData() {
     "history",
     "events",
     "gateway",
+    "gateway_sequence",
     "settings",
   ])
     run(`DELETE FROM ${table}`);

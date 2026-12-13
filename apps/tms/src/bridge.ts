@@ -1,5 +1,5 @@
 import { workerClient } from "@sleigh/workstreams";
-import { run } from "./db.ts";
+import { get, run } from "./db.ts";
 import { toCommand } from "./events.ts";
 import type { TmsEvent } from "./events.ts";
 
@@ -33,7 +33,28 @@ async function send(event: TmsEvent) {
 // Hands one event that arrived on the board to the worker and records the
 // outcome next to the event in the TMS event log. Never throws: a refusal by
 // the worker is a result to show, not something to retry.
+//
+// The board runs the watcher again if a later step (such as posting the
+// reply) fails. A recorded outcome is returned as is in that case, so the
+// same event is never sent to the worker twice.
 export async function deliver(event: TmsEvent) {
+  const known = get<{ worker_status: string; worker_detail: string | null }>(
+    "SELECT worker_status, worker_detail FROM events WHERE id = ?",
+    event.id,
+  );
+  if (known && ["accepted", "rejected"].includes(known.worker_status))
+    return { status: known.worker_status, detail: known.worker_detail ?? "" };
+  // An event posted to a shared board by another process has no row yet.
+  if (!known)
+    run(
+      "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, 'posted', NULL, 'waiting', NULL)",
+      event.id,
+      Date.now(),
+      event.shipmentId,
+      event.type,
+      event.source,
+      JSON.stringify(event.data),
+    );
   let status = "accepted";
   let detail: string;
   try {

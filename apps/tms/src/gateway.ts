@@ -9,6 +9,7 @@ import { money } from "./format.ts";
 
 // The body the worker posts after each state change (see apps/worker/src/tms.ts).
 export interface PlatformUpdate {
+  sequence: number;
   status: Workstream["status"];
   dispatching: boolean;
   plan?: Workstream["plan"];
@@ -113,12 +114,20 @@ export function gateway(token: string) {
     const update = (await c.req.json().catch(() => null)) as PlatformUpdate | null;
     if (!key || !update || typeof update.status !== "string")
       return c.json({ error: "Invalid update" }, 400);
+    const { sequence } = update;
+    if (!Number.isSafeInteger(sequence) || sequence < 1)
+      return c.json({ error: "Expected a positive integer sequence" }, 400);
     if (!shipment(id)) return c.json({ error: "Unknown shipment" }, 404);
-    // The key lookup, the dispatch deadline check and the write happen in one
-    // transaction, so a retried request can never apply the update twice.
+    // The key lookup, the ordering check, the dispatch deadline check and the
+    // write happen in one transaction. A retried request is answered from its
+    // stored receipt, and a late request with a new key cannot undo a newer update.
     const receipt = transaction(() => {
       const seen = get<Receipt>("SELECT * FROM gateway WHERE key = ?", key);
       if (seen) return seen;
+      const highest =
+        get<{ highest: number }>("SELECT highest FROM gateway_sequence WHERE shipment_id = ?", id)
+          ?.highest ?? 0;
+      if (sequence <= highest) return "stale" as const;
       const now = Date.now();
       const expired = update.dispatching && now > (update.dispatch?.validUntil ?? 0);
       run(
@@ -137,9 +146,17 @@ export function gateway(token: string) {
           "operations platform",
           "Dispatch request arrived after its deadline and was refused",
         );
-      else apply(id, update);
+      else {
+        apply(id, update);
+        run(
+          "INSERT INTO gateway_sequence VALUES (?, ?) ON CONFLICT (shipment_id) DO UPDATE SET highest = excluded.highest",
+          id,
+          sequence,
+        );
+      }
       return { key, applied_at: expired ? null : now, expired: expired ? 1 : 0 };
     });
+    if (receipt === "stale") return c.json({ error: "A newer update was already applied" }, 409);
     if (receipt.expired) return c.json({ error: "Dispatch deadline passed" }, 410);
     return c.json({ applied: true, appliedAt: receipt.applied_at });
   });

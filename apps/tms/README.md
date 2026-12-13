@@ -57,4 +57,8 @@ By default the TMS keeps a board inside its own process (`apps/tms/.board`), whi
 
 Bearer-authenticated with `TMS_TOKEN`, at the base URL `http://127.0.0.1:3200/api`. It implements the contract in the [worker guide](../worker/README.md): `GET shipments/:id` returns a `ShipmentInput`, `POST shipments/:id/events` applies an update once per `Idempotency-Key` and returns dispatch receipts, and `GET shipments/:id/events/:key` returns a stored receipt.
 
+Updates carry a `sequence`; a different update at or below the highest one already applied for the shipment gets 409.
+
+The pages are open only to a browser on the same machine. Through any other host name or address they ask for the user `tms` and `TMS_TOKEN` as the password.
+
 Settings: `TMS_PORT` (3200), `TMS_HOST` (127.0.0.1), `TMS_TOKEN` (required beyond loopback), `TMS_DB`, `WORKER_URL`, `WORKER_TOKEN`.
