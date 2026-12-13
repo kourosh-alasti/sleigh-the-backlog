@@ -128,7 +128,7 @@ export interface Workstream extends Shipment {
   plan?: Plan;
   financials?: Financials;
   offer?: Driver & { offerId: string };
-  assignment?: Driver;
+  assignment?: Driver & { offerId?: string };
   declined: string[];
   dispatch?: {
     id: string;

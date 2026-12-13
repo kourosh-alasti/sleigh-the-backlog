@@ -412,8 +412,8 @@ export function eventPanel(s: ShipmentRow, returnTo: string) {
               <input type="hidden" name="shipmentId" value="${s.id}" />
               <input type="hidden" name="type" value="${type}" />
               ${type.startsWith("driver.") ? html`<input type="hidden" name="driverId" value="${eventDriver(s) ?? ""}" />` : ""}
-              ${type === "driver.accepted" || type === "driver.declined" ? html`<input type="hidden" name="offerId" value="${current?.offer?.offerId ?? ""}" />` : ""}
-              ${type === "shipment.delivered" ? html`<input type="hidden" name="dispatchId" value="${current?.dispatch?.id ?? ""}" />` : ""}
+              ${type.startsWith("driver.") ? html`<input type="hidden" name="offerId" value="${current?.offer?.offerId ?? current?.assignment?.offerId ?? ""}" />` : ""}
+              ${type === "shipment.delivered" || type === "driver.delayed" ? html`<input type="hidden" name="dispatchId" value="${current?.dispatch?.id ?? ""}" />` : ""}
               <input type="hidden" name="returnTo" value="${returnTo}" />
               ${(definition.fields as Field[]).map(
                 (field) => html`<label><span>${field.label}</span>${fieldInput(field, s)}</label>`,

@@ -108,7 +108,13 @@ export function planningPrompt(w: Workstream) {
 }
 
 export function reviewPrompt(w: Workstream, key: string) {
-  const { name: _name, vehicle: _vehicle, id: _id, ...equipment } = w.assignment!;
+  const {
+    name: _name,
+    vehicle: _vehicle,
+    id: _id,
+    offerId: _offerId,
+    ...equipment
+  } = w.assignment!;
   const evidence = {
     equipment,
     pickupAt: w.plan!.pickupAt,

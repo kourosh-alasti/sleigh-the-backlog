@@ -250,7 +250,7 @@ async function offer(run: Run, team: Collaboration, replacement?: string) {
 
 async function respond(run: Run, team: Collaboration, event: Extract<Action, { type: "driver" }>) {
   const { w } = run;
-  const { offerId: _offerId, ...d } = w.offer!;
+  const d = w.offer!;
   delete w.offer;
   enter(w, 4);
   if (!event.accepted) {

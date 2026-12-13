@@ -1,6 +1,6 @@
 import { WorkerError, workerClient } from "@sleigh/workstreams";
 import { all, get, run, shipment, type EventRow } from "./db.ts";
-import { isEventType, platform, toCommand } from "./events.ts";
+import { isEventType, matchesDelay, platform, toCommand } from "./events.ts";
 import type { TmsEvent } from "./events.ts";
 
 const url = process.env.WORKER_URL;
@@ -37,9 +37,29 @@ async function send(event: TmsEvent) {
   }
   const w = await client.get(event.shipmentId);
   if (w.acceptedEventIds?.includes(event.id)) return "Accepted (already received)";
-  // A delay reported during initial planning has no live offer to validate yet.
-  if (event.type === "driver.delayed" && w.status === "running" && !w.offer && !w.assignment)
-    throw new Deferred("Waiting for driver selection");
+  if (event.type === "driver.delayed") {
+    const row = shipment(event.shipmentId);
+    const update = row && platform(row);
+    // A fresh offer to the same driver supersedes the original delay too.
+    if (update && (update.offer || update.assignment) && !matchesDelay(event.data, update))
+      throw new Error("Missing or stale driver for delay");
+    if (
+      (w.status === "running" || w.status === "failed") &&
+      update &&
+      matchesDelay(event.data, update) &&
+      (w.status === "failed" || !matchesDelay(event.data, w))
+    )
+      throw new Deferred("Waiting for worker acknowledgement of the published driver");
+    // During initial planning there may be no published driver yet.
+    if (
+      w.status === "running" &&
+      !w.offer &&
+      !w.assignment &&
+      !update?.offer &&
+      !update?.assignment
+    )
+      throw new Deferred("Waiting for driver selection");
+  }
   if (
     (w.status === "running" || w.status === "failed") &&
     published(event) &&
