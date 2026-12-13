@@ -1,0 +1,81 @@
+apps/web/src/app.ts
+  s_7dc316dee29e08::t_c18ac733ad957f 3-4,40-42,44,46-49,71,87
+  s_7dc316dee29e08::t_478210e0858e35 45,99-101
+apps/web/src/operations/activity.tsx
+  s_7dc316dee29e08::t_c33f5b1527af7c 1,17,19,42,47-49,85,88,109-110,168
+  s_7dc316dee29e08::t_478210e0858e35 2-16,18,20-41,43-46,50-84,86-87,89-108,111-167
+turbo.json
+  s_7dc316dee29e08::t_c18ac733ad957f 17-21
+apps/web/tsconfig.json
+  s_7dc316dee29e08::t_c18ac733ad957f 10-11
+apps/web/src/operations/main.tsx
+  s_7dc316dee29e08::t_641ed5b0e5d5b5 1-2,21,39-41,50-51,200,242,295,323,385
+  s_7dc316dee29e08::t_478210e0858e35 3-20,22-38,42-49,52-199,201-241,243-294,296-322,324-384,386
+apps/worker/test/api.test.ts
+  s_7dc316dee29e08::t_478210e0858e35 64-73,102-105,115
+apps/web/tsconfig.test.json
+  s_7dc316dee29e08::t_ba2f1a2f1628c3 1-5
+packages/workstreams/src/index.ts
+  s_7dc316dee29e08::t_c18ac733ad957f 145-152,167
+  s_7dc316dee29e08::t_da54f9397cc415 134-142
+apps/web/demo.ts
+  s_7dc316dee29e08::t_478210e0858e35 26-96
+pnpm-lock.yaml
+  ai_agent 52-54,60,67-75,79-87,95-103,226-381,390-392,827-834,955-968,1160-1162,1205-1209,1374-1382,1512-1520,1535-1537,1746,1751,1779-1856,1891-1892,1975,1978,1982,1986-1988,2182-2189,2250-2259,2303,2322-2324,2399-2400,2429-2457,2632-2637,2759-2765,2782
+apps/web/src/operations/detail.tsx
+  s_7dc316dee29e08::t_1286ce9d494ebc 45-46,54,61,137-138,230,269,271,314-315,358,413
+  s_7dc316dee29e08::t_478210e0858e35 1-44,47-53,55-60,62-136,139-229,231-268,270,272-313,316-357,359-412
+apps/web/src/operations/style.css
+  s_7dc316dee29e08::t_478210e0858e35 2-1086
+  s_7dc316dee29e08::t_e232d9bf24da3f 1,1087
+apps/web/package.json
+  s_7dc316dee29e08::t_c18ac733ad957f 6-7,10-11
+  s_7dc316dee29e08::t_ba2f1a2f1628c3 9
+  s_7dc316dee29e08::t_73e1a8accd9527 29-32
+apps/tms/README.md
+  s_7dc316dee29e08::t_da54f9397cc415 64-65
+  s_7dc316dee29e08::t_478210e0858e35 35-43
+apps/web/src/operations.ts
+  s_7dc316dee29e08::t_478210e0858e35 13-17,19-20,23-27,30-34,37-40,42-43,46,48-67,70,72-75,77,80-82,84-94,96-104,106
+  s_7dc316dee29e08::t_c18ac733ad957f 1-12,18,21-22,28-29,35-36,41,44-45,47,68-69,71,76,78-79,83,95,105,107-109
+apps/worker/src/worker.ts
+  s_7dc316dee29e08::t_478210e0858e35 38-43,45-60,83,103
+  s_7dc316dee29e08::t_da54f9397cc415 36-37,44,61-63,65,85-86,118,148
+apps/web/src/operations/review.tsx
+  s_7dc316dee29e08::t_1286ce9d494ebc 1,9,12,81-82,111-112,121,127,133,215
+  s_7dc316dee29e08::t_478210e0858e35 2-8,10-11,13-80,83-110,113-120,122-126,128-132,134-214
+README.md
+  s_7dc316dee29e08::t_478210e0858e35 5-18
+apps/web/src/views.ts
+  s_7dc316dee29e08::t_478210e0858e35 134-135
+  s_7dc316dee29e08::t_c18ac733ad957f 130,133
+package.json
+  s_7dc316dee29e08::t_c18ac733ad957f 12-13
+.env.example
+  s_7dc316dee29e08::t_c18ac733ad957f 26-29
+apps/web/build.mjs
+  s_7dc316dee29e08::t_c18ac733ad957f 1-16,27,29-34
+  s_7dc316dee29e08::t_478210e0858e35 17-26,28
+apps/web/src/operations/shared.tsx
+  s_7dc316dee29e08::t_641ed5b0e5d5b5 1,4-9,42-43,51,56-57,65,69,80-81,148-150,156,169,180,211-212
+  s_7dc316dee29e08::t_478210e0858e35 2-3,10-41,44-50,52-55,58-64,66-68,70-79,82-147,151-155,157-168,170-179,181-210
+apps/web/test/operations.test.ts
+  s_7dc316dee29e08::t_478210e0858e35 9-12,14-20,22-26,29-36,38-45,48-54,57-71,74-84,87-95,97-103,106
+  s_7dc316dee29e08::t_e15b13e787f6d0 1-8,13,21,27-28,37,46-47,55-56,72-73,85-86,96,104-105,107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "ebd20f16a114ffbfde9f379db892a0dec49cad26",
+  "prompts": {},
+  "sessions": {
+    "s_7dc316dee29e08": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2717a-9ae8-7383-82c9-6803f8a23337",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
