@@ -71,14 +71,29 @@ export function operations(
   // Bound each connection so reconnects recheck the Neon session and permissions.
   const signal = (request: Request) =>
     AbortSignal.any([request.signal, AbortSignal.timeout(300_000)]);
-  app.get("/api/live", (c) => client.liveList(signal(c.req.raw)));
+  // Native fetch headers are immutable. Hono adds session and security headers
+  // after the handler returns, so forward the stream through a fresh response.
+  async function live(upstream: Promise<Response>) {
+    const response = await upstream;
+    return new Response(response.body, {
+      status: response.status,
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "private, no-store",
+        "X-Accel-Buffering": "no",
+      },
+    });
+  }
+  app.get("/api/live", (c) => live(client.liveList(signal(c.req.raw))));
   app.use("/api/workstreams/:id/*", async (c, next) => {
     if (!shipmentSchema.shape.shipmentId.safeParse(c.req.param("id")).success)
       return c.json({ error: "Invalid shipment ID." }, 400);
     await next();
   });
   app.get("/api/workstreams/:id", async (c) => c.json(await client.get(c.req.param("id"))));
-  app.get("/api/workstreams/:id/live", (c) => client.live(c.req.param("id"), signal(c.req.raw)));
+  app.get("/api/workstreams/:id/live", (c) =>
+    live(client.live(c.req.param("id"), signal(c.req.raw))),
+  );
   app.post("/api/workstreams/:id/events", bodyLimit({ maxSize: 4096 }), async (c) => {
     const user = c.get("operator");
     if (!user.canAct) return c.json({ error: "Operator access required." }, 403);
@@ -91,6 +106,9 @@ export function operations(
     const input = commandSchema.safeParse({ version: body?.version, event });
     if (!input.success || !["decision", "retry"].includes(input.data.event.type))
       return c.json({ error: "Invalid decision or retry." }, 400);
+    // Only the trusted worker API can attach an externally verified Factory session.
+    if (input.data.event.type === "retry" && input.data.event.factorySessionId !== undefined)
+      return c.json({ error: "Factory session attachment is unavailable in operations." }, 400);
     return c.json(await client.send(c.req.param("id"), input.data.version, input.data.event), 202);
   });
   app.onError((error, c) => {

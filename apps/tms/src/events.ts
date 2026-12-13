@@ -56,7 +56,7 @@ export const eventTypes = {
 
 export type EventType = keyof typeof eventTypes;
 export const isEventType = (value: unknown): value is EventType =>
-  typeof value === "string" && value in eventTypes;
+  typeof value === "string" && Object.hasOwn(eventTypes, value);
 
 // JSON Schema registered on the board for the "tms-event@1" data block.
 export const eventSchema = {
@@ -64,7 +64,22 @@ export const eventSchema = {
   required: ["id", "type", "shipmentId", "occurredAt", "source", "data"],
   properties: {
     id: { type: "string" },
-    type: { enum: Object.keys(eventTypes) },
+    // Board schema versions are immutable. Retired approvals remain part of
+    // the v1 wire format, but isEventType excludes them from the simulator and watcher.
+    type: {
+      enum: [
+        "shipment.created",
+        "driver.accepted",
+        "driver.declined",
+        "driver.delayed",
+        "inventory.shortage",
+        "pallet.updated",
+        "destination.changed",
+        "shipment.delivered",
+        "approval.granted",
+        "approval.rejected",
+      ],
+    },
     shipmentId: { type: "string" },
     occurredAt: { type: "string" },
     source: { type: "string" },

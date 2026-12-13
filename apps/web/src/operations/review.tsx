@@ -111,7 +111,7 @@ export function Review({
     setBusy(true);
     fail("");
     const event = retry
-      ? { type: "retry", factorySessionId: text.trim() || undefined }
+      ? { type: "retry" }
       : {
           type: "decision",
           exceptionId: pending(snapshot)?.id,
@@ -163,23 +163,27 @@ export function Review({
                 {retry ? (
                   <>
                     <p>{snapshot.error}</p>
-                    <p>
-                      If a Factory launch was interrupted, check Factory first. Leaving the session
-                      ID blank on launch starts a new session.
-                    </p>
+                    {snapshot.factory && !snapshot.factory.sessionId && (
+                      <p>
+                        Retrying starts a new Factory session. Check Factory first. If the session
+                        already exists, ask a worker administrator to verify and attach it instead.
+                      </p>
+                    )}
                   </>
                 ) : (
-                  <Proposal w={snapshot} />
+                  <>
+                    <Proposal w={snapshot} />
+                    <label>
+                      Decision note (optional)
+                      <input
+                        maxLength={240}
+                        disabled={busy}
+                        value={text}
+                        onChange={(e) => change(e.target.value)}
+                      />
+                    </label>
+                  </>
                 )}
-                <label>
-                  {retry ? "Factory session ID (optional)" : "Decision note (optional)"}
-                  <input
-                    maxLength={retry ? 64 : 240}
-                    disabled={busy}
-                    value={text}
-                    onChange={(e) => change(e.target.value)}
-                  />
-                </label>
                 <div className="actions">
                   {retry ? (
                     <button disabled={busy} className="btn primary" onClick={() => submit()}>

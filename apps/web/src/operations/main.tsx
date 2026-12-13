@@ -124,7 +124,18 @@ function Dashboard({ rows }: { rows: Summary[] }) {
                   {visible.map((row) => (
                     <tr
                       key={row.shipmentId}
-                      onClick={() => (location.hash = shipmentLink(row.shipmentId))}
+                      onClick={(event) => {
+                        if (
+                          event.defaultPrevented ||
+                          event.metaKey ||
+                          event.ctrlKey ||
+                          event.shiftKey ||
+                          event.altKey ||
+                          (event.target instanceof Element && event.target.closest("a"))
+                        )
+                          return;
+                        location.hash = shipmentLink(row.shipmentId);
+                      }}
                     >
                       <td>
                         <a href={shipmentLink(row.shipmentId)}>{row.shipmentId}</a>

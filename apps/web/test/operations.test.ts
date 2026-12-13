@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { secureHeaders } from "hono/secure-headers";
 import { test } from "node:test";
 import { Hono } from "hono";
 import { workerClient } from "@sleigh/workstreams";
@@ -19,10 +22,12 @@ const decision = {
   by: "spoofed",
 };
 
-function appFor(id?: string) {
-  return new Hono().route(
+function appFor(id?: string, upstream = client) {
+  return new Hono().use(secureHeaders()).route(
     "/operations",
-    operations(client, async () => (id ? { id, name: '"><script>unsafe()</script>' } : undefined)),
+    operations(upstream, async () =>
+      id ? { id, name: '"><script>unsafe()</script>' } : undefined,
+    ),
   );
 }
 
@@ -59,11 +64,12 @@ test("forwards versioned decisions as the session user, accepts retry and limits
     { ...decision, approved: "false" },
     { type: "driver", driverId: "d1", accepted: true },
     { type: "retry", factorySessionId: "!" },
+    { type: "retry", factorySessionId: "existing-id" },
   ])
     assert.equal((await app.request(path, post(event))).status, 400);
   assert.equal((await app.request(api + "/bad.id")).status, 400);
   assert.equal((await app.request(path, post(decision))).status, 202);
-  const retry = { type: "retry", factorySessionId: "existing-id" };
+  const retry = { type: "retry" };
   assert.equal((await app.request(path, post(retry))).status, 202);
   assert.equal(calls.length, 2);
   assert.equal(calls[0].headers.get("Authorization"), "Bearer private-token");
@@ -84,24 +90,45 @@ test("reports conflicts without leaking upstream details or resubmitting", async
   assert.equal(fetch.mock.callCount(), 1);
 });
 
-test("forwards both event streams and propagates disconnects", async (t) => {
-  process.env.OPERATIONS_VIEWER_IDS = "viewer";
-  const app = appFor("viewer");
-  const requests: Request[] = [];
-  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    requests.push(new Request(url, init));
-    return new Response("event: workstream\ndata: {}\n\n", {
-      headers: { "Content-Type": "text/event-stream" },
+test(
+  "authenticated streams deliver events under secureHeaders and propagate disconnects",
+  { timeout: 5000 },
+  async (t) => {
+    process.env.OPERATIONS_VIEWER_IDS = "viewer";
+    // Native fetch gives responses immutable headers. Keep the socket open to catch buffering.
+    const server = createServer((req, res) => {
+      const event = req.url === "/live" ? "workstreams" : "workstream";
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "X-Accel-Buffering": "no",
+        "Cache-Control": "private, no-store",
+      });
+      res.write("event: " + event + "\ndata: {}\n\n");
     });
-  });
-  const controller = new AbortController();
-  for (const path of ["/live", "/workstreams/one/live"]) {
-    const response = await app.request("/operations/api" + path, { signal: controller.signal });
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get("content-type"), "text/event-stream");
-    assert.equal(requests.at(-1)?.url, "http://worker.invalid" + path);
-    assert.match(await response.text(), /event: workstream/);
-  }
-  controller.abort();
-  assert.ok(requests.every((request) => request.signal.aborted));
-});
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => {
+      server.close();
+      server.closeAllConnections();
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const app = appFor("viewer", workerClient("http://127.0.0.1:" + address.port));
+    for (const [path, event] of [
+      ["/live", "workstreams"],
+      ["/workstreams/one/live", "workstream"],
+    ]) {
+      const controller = new AbortController();
+      const response = await app.request("/operations/api" + path, { signal: controller.signal });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("content-type"), "text/event-stream");
+      assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(response.headers.get("x-accel-buffering"), "no");
+      assert.match(response.headers.get("cache-control")!, /no-store/);
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+      assert.equal((await reader.read()).value, "event: " + event + "\ndata: {}\n\n");
+      controller.abort();
+      await assert.rejects(reader.read(), { name: "AbortError" });
+    }
+  },
+);
