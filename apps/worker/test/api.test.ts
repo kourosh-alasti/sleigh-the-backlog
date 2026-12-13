@@ -730,3 +730,63 @@ test("a lost Board acknowledgement followed by a different preferred driver refr
   assert.ok(offers.some((m) => m.text === "Request confirmation from d2 for 70000 cents"));
   assert.ok(offers.some((m) => m.id === offer.boardId && m.text === offer.result));
 });
+
+test("a timed-out reservation cannot overwrite a newer planning hold after restart", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const id = "late-reservation";
+  const input = example(id);
+  // The first driver needs 12 minutes to reach pickup, leaving five seconds of slack.
+  input.manifest.pickup!.to = new Date(now + 12 * 60000 + 5000).toISOString();
+  const dir = mkdtempSync(join(tmpdir(), "sleigh-order-"));
+  const file = join(dir, "worker.sqlite");
+  const team = new Collaboration(shipmentBoard("memory"));
+  type Update = { sequence: number; status: string; plan?: Workstream["plan"] };
+  let gateway: Update = { sequence: 0, status: "new" };
+  function apply(update: Update) {
+    if (update.sequence <= gateway.sequence) return new Response(null, { status: 409 });
+    gateway = update;
+    return new Response(null, { status: 204 });
+  }
+  const delayed: { key: string; update: Update }[] = [];
+  const tms = httpTms("https://example.invalid/", "token", async (url, init) => {
+    const request = new Request(url, init);
+    if (request.method === "GET") return Response.json(input);
+    const update: Update = await request.json();
+    if (update.plan) {
+      delayed.push({ key: request.headers.get("idempotency-key")!, update });
+      throw new Error("Client timed out before gateway application");
+    }
+    return apply(update);
+  });
+  let worker = new Worker(file, team, 1, tms);
+  t.after(() => {
+    worker.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await worker.importShipment(id);
+  const failed = await settled(worker, id);
+  assert.equal(failed.status, "failed");
+  worker.close();
+  worker = new Worker(file, team, 1, tms);
+  worker.send(id, failed.version, { type: "retry" });
+  const retried = await settled(worker, id);
+  assert.equal(retried.status, "failed");
+  assert.equal(delayed.length, 2);
+  assert.deepEqual(delayed[0], delayed[1]);
+  const reservation = delayed[0].update;
+  assert.ok(Number.isSafeInteger(reservation.sequence) && reservation.sequence > 0);
+  assert.deepEqual(reservation.plan!.reserved, [{ sku: "BOX", quantity: 120 }]);
+
+  now += 11000;
+  worker.send(id, retried.version, { type: "retry" });
+  const held = await settled(worker, id);
+  assert.equal(held.status, "needs_input");
+  assert.equal(held.exceptions.at(-1)?.phase, 2);
+  assert.ok(gateway.sequence > reservation.sequence);
+  for (const { update } of delayed) assert.equal(apply(update).status, 409);
+  assert.equal(gateway.status, "needs_input");
+  assert.equal(gateway.plan, undefined);
+  assert.equal(worker.get(id)!.status, "needs_input");
+  assert.equal(worker.get(id)!.plan, undefined);
+});

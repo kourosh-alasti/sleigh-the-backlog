@@ -180,8 +180,9 @@ export class Worker {
           const dispatching = !run.w.dispatch && !!next.w.dispatch;
           if (dispatching && !recovering && Date.now() > next.w.dispatch!.validUntil)
             return this.expireDispatch(run);
-          // Save the exact outgoing transition before doing I/O. Retrying a failed
-          // write must not re-run agent work or change the payload under its key.
+          // The persisted snapshot version orders TMS writes. Keep it frozen on
+          // retries even as failures and retry commands advance run.w.version.
+          // A superseding hold is planned from a later committed version.
           run.pendingTms = next;
           this.db.prepare("UPDATE shipments SET data=? WHERE id=?").run(JSON.stringify(run), id);
           const outcome = await this.tms!.publish(next.w, run.operationId, {
