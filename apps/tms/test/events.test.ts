@@ -5,7 +5,7 @@ import type { TmsEvent } from "../src/events.ts";
 
 process.env.TMS_DB = ":memory:";
 process.env.WORKER_URL = "http://worker.invalid";
-const { shipment, get } = await import("../src/db.ts");
+const { shipment, get, run } = await import("../src/db.ts");
 const { applyToTms, toCommand } = await import("../src/events.ts");
 const { deliver, retryDeferred } = await import("../src/bridge.ts");
 const row = {
@@ -289,3 +289,50 @@ test("a legacy snapshot accepts newly bound events but never unbound Board messa
     /stale/,
   );
 });
+
+for (const type of ["driver.accepted", "driver.declined", "shipment.delivered"] as const) {
+  test(type + " survives a gateway commit before worker acknowledgement", async (t) => {
+    const original = shipment(row.id)!.platform;
+    t.after(() => {
+      run("UPDATE shipments SET platform=? WHERE id=?", original, row.id);
+    });
+    const proof = type === "shipment.delivered";
+    const update = proof
+      ? { status: "in_transit", dispatch: { id: "trip-published" } }
+      : { ...offered, status: "awaiting_response" };
+    run("UPDATE shipments SET platform=? WHERE id=?", JSON.stringify(update), row.id);
+    const data = applyToTms(
+      shipment(row.id)!,
+      type,
+      proof ? { dispatchId: "trip-published" } : { driverId: "drv-chen", offerId: "offer-1" },
+    );
+    const reply = { ...event(type, data), id: "published-" + type };
+    let snapshot: unknown = { status: "running", version: 3 };
+    let writes = 0;
+    t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+      if (init.method === "GET") return Response.json(snapshot);
+      writes++;
+      const command = JSON.parse(String(init.body)).event;
+      assert.equal(command.sourceEventId, reply.id);
+      assert.equal(command.dispatchId ?? command.offerId, proof ? "trip-published" : "offer-1");
+      snapshot = { status: "running", acceptedEventIds: [reply.id] };
+      throw new TypeError("Lost response after command was accepted");
+    });
+    const stale = {
+      ...reply,
+      id: "stale-" + type,
+      data: { ...data, offerId: "old", dispatchId: "old" },
+    };
+    assert.equal((await deliver(stale)).status, "rejected");
+    assert.equal((await deliver(reply)).status, "deferred");
+    snapshot = { status: "failed", version: 4 };
+    await retryDeferred();
+    assert.equal((await deliver(reply)).status, "deferred");
+    assert.equal(writes, 0);
+    snapshot = { ...update, manifest: { items: [] }, version: 6 };
+    await retryDeferred();
+    await retryDeferred();
+    assert.equal((await deliver(reply)).status, "accepted");
+    assert.equal(writes, 1);
+  });
+}

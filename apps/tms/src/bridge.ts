@@ -1,6 +1,6 @@
 import { WorkerError, workerClient } from "@sleigh/workstreams";
-import { all, get, run, type EventRow } from "./db.ts";
-import { isEventType, toCommand } from "./events.ts";
+import { all, get, run, shipment, type EventRow } from "./db.ts";
+import { isEventType, platform, toCommand } from "./events.ts";
 import type { TmsEvent } from "./events.ts";
 
 const url = process.env.WORKER_URL;
@@ -8,6 +8,26 @@ const client = url ? workerClient(url, process.env.WORKER_TOKEN) : undefined;
 export const workerConfigured = Boolean(client);
 
 class Deferred extends Error {}
+
+// The gateway commits before the worker receives its acknowledgement. Only
+// wait for an identity already published for this shipment. Never infer it
+// from a later worker snapshot or bind an event to a future trip.
+function published(event: TmsEvent) {
+  const row = shipment(event.shipmentId);
+  const update = row && platform(row);
+  if (event.type === "shipment.delivered")
+    return (
+      !!update?.dispatch?.id && !update.delivery && update.dispatch.id === event.data.dispatchId
+    );
+  if (event.type === "driver.accepted" || event.type === "driver.declined")
+    return (
+      update?.status === "awaiting_response" &&
+      !!update.offer?.offerId &&
+      update.offer.offerId === event.data.offerId &&
+      update.offer.id === event.data.driverId
+    );
+  return false;
+}
 
 async function send(event: TmsEvent) {
   if (!client) throw new Error("WORKER_URL is not set");
@@ -20,6 +40,15 @@ async function send(event: TmsEvent) {
   // A delay reported during initial planning has no live offer to validate yet.
   if (event.type === "driver.delayed" && w.status === "running" && !w.offer && !w.assignment)
     throw new Deferred("Waiting for driver selection");
+  if (
+    (w.status === "running" || w.status === "failed") &&
+    published(event) &&
+    (w.status === "failed" ||
+      (event.type === "shipment.delivered"
+        ? event.data.dispatchId !== w.dispatch?.id
+        : event.data.offerId !== w.offer?.offerId))
+  )
+    throw new Deferred("Waiting for worker acknowledgement of the published offer or dispatch");
   // Validate the original offer or trip before queueing and again on each retry.
   const command = toCommand(event, w);
   if (w.status === "awaiting_approval") throw new Deferred("Waiting for an operator decision");
