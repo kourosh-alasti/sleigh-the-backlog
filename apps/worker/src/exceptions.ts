@@ -3,7 +3,7 @@ import type { Exception, PhaseId, Proposal, Resolution, Workstream } from "@slei
 import type { Collaboration, Operation } from "./collaboration.ts";
 import { eligible, estimate, schedule } from "./operations.ts";
 
-function projection(w: Workstream, delayMinutes: number, now: number) {
+export function projection(w: Workstream, delayMinutes: number, now: number) {
   if (!w.plan) return;
   const m = w.manifest;
   if (!w.dispatch) {
@@ -25,7 +25,7 @@ function projection(w: Workstream, delayMinutes: number, now: number) {
   };
 }
 
-function exceedsDuty(w: Workstream, eta?: number) {
+export function exceedsDuty(w: Workstream, eta?: number) {
   if (!w.dispatch || eta === undefined) return false;
   const deadline = w.dispatch.dutyEndsAt ?? w.dispatch.at + w.assignment!.remainingMinutes * 60_000;
   return eta + w.manifest.unloadingMinutes * 60_000 > deadline;
@@ -53,7 +53,14 @@ function disruptionRules(
 
 // A replacement avoids only a driver-specific incident. A route quote is
 // the complete incremental expense and residual delay for this incident.
-export function resolutions(w: Workstream, item: Exception, now: number): Resolution[] {
+// Limit the initial shortlist, but evaluate the full fleet when a Droid
+// proposes a driver or the worker rechecks an operator's selection.
+export function resolutions(
+  w: Workstream,
+  item: Exception,
+  now: number,
+  replacementLimit = Infinity,
+): Resolution[] {
   const driver = w.assignment ?? w.offer;
   const event = item.proposal;
   if (
@@ -111,7 +118,7 @@ export function resolutions(w: Workstream, item: Exception, now: number): Resolu
   if (!w.dispatch && (event.type === "dispatch" || event.driverDelay)) {
     for (const d of eligible(w, now)
       .filter((d) => d.id !== driver.id)
-      .slice(0, 8)) {
+      .slice(0, replacementLimit)) {
       const f = estimate(w, d);
       const additionalCostCents = f.totalCostCents - w.financials.totalCostCents;
       const rules = ["Requires driver confirmation"];
@@ -182,7 +189,7 @@ export function assess(
           : ["Authorize proposal", "Reject and revise plan"],
   };
   if (status === "awaiting_approval") {
-    const options = resolutions(w, item, createdAt);
+    const options = resolutions(w, item, createdAt, 8);
     if (options.length) item.resolutions = options;
     else if (proposal.type === "disruption" && (w.assignment || w.offer)) {
       item.status = "needs_input";

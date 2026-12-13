@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   Activity as Pulse,
   Bot,
@@ -12,8 +12,19 @@ import {
   Wrench,
   TriangleAlert,
 } from "lucide-react";
-import type { Activity as Entry, Workstream } from "@sleigh/workstreams";
-import { toolResult, Disclosure, date, Empty, money, percent, Switcher, words } from "./shared.tsx";
+import type { Activity as Entry, ExecutionEntry, Workstream } from "@sleigh/workstreams";
+import {
+  toolResult,
+  Disclosure,
+  date,
+  duration,
+  Empty,
+  money,
+  percent,
+  Switcher,
+  words,
+} from "./shared.tsx";
+import { activityFeed, category, inquiries, type Step } from "./execution.ts";
 
 function finding(raw: string) {
   try {
@@ -40,13 +51,6 @@ function finding(raw: string) {
     .replaceAll("awaiting_approval", "awaiting approval")
     .replaceAll("needs_input", "needs input");
 }
-function category(entry: Entry) {
-  if (entry.tool.startsWith("factory.")) return "Factory";
-  if (entry.boardId) return "Board";
-  if (entry.agent === "exceptions") return "Exceptions";
-  return "Tools";
-}
-
 const icons: Record<string, typeof Bot> = {
   finance: Calculator,
   driver: Truck,
@@ -86,8 +90,99 @@ function Event({ entry: e }: { entry: Entry }) {
     </article>
   );
 }
+function Elapsed({ entry, online }: { entry: ExecutionEntry; online: boolean }) {
+  const [now, tick] = useState(Date.now);
+  const live = online && entry.status === "running";
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [live]);
+  const end = entry.endedAt ?? (live ? now : undefined);
+  return end === undefined ? null : <> · {duration(Math.max(0, end - entry.startedAt))}</>;
+}
+
+function ExecutionEvent({
+  entry: e,
+  online,
+  step,
+  prefix,
+}: {
+  entry: ExecutionEntry;
+  online: boolean;
+  step?: Step;
+  prefix?: string;
+}) {
+  const Icon = e.kind === "tool" ? Wrench : e.kind === "recommendation" ? ClipboardCheck : Factory;
+  return (
+    <article
+      className="event"
+      id={step && prefix + "-" + step.number}
+      tabIndex={step ? -1 : undefined}
+    >
+      <span className="symbol Factory">
+        <Icon />
+      </span>
+      <div>
+        <div className="eventmeta">
+          <strong>
+            {step && "#" + step.number + " · "}
+            {words(e.agent)}
+            {e.target && " → " + words(e.target)}
+          </strong>
+          <span>{e.tool ?? words(e.kind)}</span>
+          <time title={date(e.startedAt)} dateTime={new Date(e.startedAt).toISOString()}>
+            {new Date(e.startedAt).toLocaleTimeString()}
+          </time>
+        </div>
+        <small
+          className={
+            e.status === "failed" ? "danger" : e.status === "running" ? "running" : "complete"
+          }
+        >
+          {words(e.status)}
+          <Elapsed entry={e} online={online} />
+          {step?.parent && (
+            <>
+              {" "}
+              ·{" "}
+              <button
+                className="trace-parent"
+                type="button"
+                onClick={() => document.getElementById(prefix + "-" + step.parent)?.focus()}
+              >
+                {e.kind === "answer" ? "Reply to" : "From"} #{step.parent}
+              </button>
+            </>
+          )}
+        </small>
+        <div className="finding">{e.summary}</div>
+        {e.error && <div className="danger">{e.error}</div>}
+        {(e.input !== undefined || e.output !== undefined || e.boardId) && (
+          <Disclosure title={e.kind === "tool" ? "Tool details" : "Execution details"}>
+            {e.input !== undefined && (
+              <>
+                <small>Input</small>
+                <pre>{JSON.stringify(e.input, null, 2)}</pre>
+              </>
+            )}
+            {e.output !== undefined && (
+              <>
+                <small>Output</small>
+                <pre>{JSON.stringify(e.output, null, 2)}</pre>
+              </>
+            )}
+            {e.boardId && <small>Vercel Board · {e.boardId}</small>}
+          </Disclosure>
+        )}
+      </div>
+    </article>
+  );
+}
+
 export function Activity({ w, online }: { w: Workstream; online: boolean }) {
   const [phase, filter] = useState("all");
+  const traceId = useId();
   const events: Entry[] = [...w.activity];
   for (const e of w.exceptions) {
     events.push({
@@ -115,7 +210,7 @@ export function Activity({ w, online }: { w: Workstream; online: boolean }) {
       });
     }
   }
-  events.reverse().sort((a, b) => b.at - a.at);
+  events.reverse();
   return (
     <section className="activity">
       <h2>
@@ -146,14 +241,9 @@ export function Activity({ w, online }: { w: Workstream; online: boolean }) {
         }}
       >
         {(key) => {
-          const visible = events.filter(
-            (e) =>
-              (phase === "all" || String(e.phase) === phase) &&
-              (key === "All" ||
-                category(e) === key ||
-                (key === "Exceptions" && e.agent === "exceptions")),
-          );
-          if (!visible.length)
+          const feed = activityFeed(events, w.execution, key, phase);
+          const traces = key === "Factory" ? inquiries(w.execution, phase) : [];
+          if (!feed.length && !traces.length)
             return (
               <Empty>
                 {key === "Factory" && !w.factory
@@ -163,9 +253,44 @@ export function Activity({ w, online }: { w: Workstream; online: boolean }) {
             );
           return (
             <div className="feed">
-              {visible.map((e, i) => (
-                <Event key={e.boardId ?? [e.at, e.tool, visible.length - i].join("-")} entry={e} />
-              ))}
+              {traces.map((trace) => {
+                const exception = w.exceptions.find((e) => e.id === trace.id);
+                return (
+                  <section key={trace.id}>
+                    <header className="trace-heading">
+                      <strong>
+                        {exception?.reason ?? "Planning"} · Phase {trace.phase}
+                      </strong>
+                      <small>
+                        {date(trace.startedAt)} · {trace.steps.length}{" "}
+                        {trace.steps.length === 1 ? "step" : "steps"}
+                        {trace.running > 0 && (
+                          <span className="running"> · {trace.running} running</span>
+                        )}
+                        {trace.failed > 0 && (
+                          <span className="danger"> · {trace.failed} failed</span>
+                        )}
+                      </small>
+                    </header>
+                    {trace.steps.map((step) => (
+                      <ExecutionEvent
+                        key={step.entry.id}
+                        entry={step.entry}
+                        step={step}
+                        prefix={traceId + trace.id}
+                        online={online}
+                      />
+                    ))}
+                  </section>
+                );
+              })}
+              {feed.map((e, i) =>
+                "startedAt" in e ? (
+                  <ExecutionEvent key={e.id} entry={e} online={online} />
+                ) : (
+                  <Event key={e.boardId ?? [e.at, e.tool, feed.length - i].join("-")} entry={e} />
+                ),
+              )}
             </div>
           );
         }}

@@ -1,0 +1,161 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { shipmentSchema, type Workstream } from "@sleigh/workstreams";
+import { Collaboration, factoryClient, shipmentBoard } from "../src/collaboration.ts";
+import { example } from "../src/example.ts";
+import { Worker } from "../src/worker.ts";
+import { advance, createRun } from "../src/workflow.ts";
+
+const roles = ["inventory", "freight", "equipment", "routing", "scheduling"];
+function mockFactory() {
+  const sessions = new Map<string, string>();
+  const replies = new Map<string, string>();
+  const received: string[] = [];
+  let planning = true;
+  const factory = factoryClient("fake", "test", async (input, init) => {
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/workstreams")) return Response.json({ sessionId: "main" }, { status: 201 });
+    if (path.endsWith("/sessions")) {
+      const { sessionSettings } = await request.json();
+      assert.deepEqual(sessionSettings.restrictToolIds, []);
+      assert.equal(sessionSettings.autonomyLevel, "off");
+      const sessionId = "session-" + sessions.size;
+      sessions.set(sessionId, sessionSettings.systemPrompt.match(/shipment (\w+) specialist/)[1]);
+      return Response.json({ sessionId }, { status: 201 });
+    }
+    const session = path.match(/sessions\/([^/]+)\/messages/)![1];
+    if (request.method === "GET")
+      return Response.json({
+        messages: [{ role: "assistant", content: [{ type: "text", text: replies.get(session) }] }],
+      });
+    const { text } = (await request.json()) as { text: string };
+    received.push(text);
+    const key = text.match(/\n([\w-]+) \{/)?.[1];
+    let reply: unknown;
+    if (text.includes('{"delegate":')) {
+      planning = text.startsWith("Intake complete.");
+      reply = {
+        delegate: (planning ? roles : ["driver"]).map((specialist) => ({
+          specialist,
+          task: "Check " + specialist,
+        })),
+      };
+    } else if (text.startsWith("Evaluate the verified")) {
+      const id = planning ? "offer_0" : "replace_1";
+      reply = {
+        proposals: [{ id, reasoning: "Meets pickup" }],
+        recommendedId: id,
+        reasoning: "Best ETA",
+      };
+    } else if (session !== "main") {
+      const role = sessions.get(session)!;
+      const data = text.split("\n").at(-1)!;
+      if (data.startsWith("Evidence") && !data.includes('"answer"'))
+        reply = { finding: "Checked " + role };
+      else if (role === "routing" && !data.includes('"answer"'))
+        reply = { ask: "finance", question: "Is this affordable?" };
+      else
+        reply = {
+          call:
+            role === "driver"
+              ? { tool: "propose", driver: 1 }
+              : { tool: role === "finance" ? "cost" : role === "scheduling" ? "schedule" : role },
+        };
+    }
+    if (key) replies.set(session, key + " " + JSON.stringify(reply));
+    return Response.json({ messageId: "ack" });
+  });
+  return { factory, sessions, received };
+}
+
+test("SDK Droids resume across SQLite restart, ask on Board and recommend a worker-priced replacement", async (t) => {
+  const { factory, sessions, received } = mockFactory();
+  const team = new Collaboration(shipmentBoard("memory"), factory);
+  const dir = mkdtempSync(join(tmpdir(), "sleigh-droids-"));
+  const path = join(dir, "test.db");
+  let worker = new Worker(path, team, 1);
+  t.after(() => {
+    worker.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const id = "droid-test";
+  function until(predicate: (w: Workstream) => boolean) {
+    return new Promise<Workstream>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Worker stalled")), 3000);
+      const off = worker.subscribe(id, (w) => {
+        if (predicate(w)) {
+          clearTimeout(timeout);
+          off();
+          resolve(w);
+        }
+      });
+    });
+  }
+  worker.create(shipmentSchema.parse(example(id)));
+  const started = await until(
+    (w) => !!w.execution?.some((e) => e.kind === "tool") || w.status !== "running",
+  );
+  assert.equal(started.status, "running");
+  worker.close();
+  worker = new Worker(path, team, 1);
+  const settled = (w: Workstream) => w.status !== "running";
+  const plan = await until(settled);
+  assert.equal(sessions.size, 6);
+  assert.equal(plan.offer?.id, "d1");
+  assert.ok(
+    plan.execution?.every((e) => e.status === "completed" && (e.kind === "tool" || e.boardId)),
+  );
+  assert.ok(received.some((text) => text.includes('"answer":"Checked finance"')));
+  worker.send(id, plan.version, {
+    type: "disruption",
+    driverDelay: true,
+    reason: "Delay",
+    delayMinutes: 100,
+    expenseCents: 0,
+  });
+  const pending = await until(settled);
+  const issue = pending.exceptions.at(-1)!;
+  assert.deepEqual(issue.investigation?.findings, [
+    { specialist: "driver", finding: "Checked driver" },
+  ]);
+  assert.equal(issue.investigation?.recommendedId, "replace_1");
+  assert.equal(pending.offer?.id, "d1");
+  assert.ok(
+    received.some((text) => text.includes('"specialist":"driver","result":{"id":"replace_1"')),
+  );
+  worker.send(id, pending.version, {
+    type: "decision",
+    by: "ops",
+    approved: true,
+    exceptionId: issue.id,
+    resolutionId: "replace_1",
+  });
+  assert.equal((await until(settled)).offer?.id, "d2");
+});
+
+for (const failure of ["spoofed findings", "interrupted launch", "unauthorized tool", "timeout"]) {
+  test(failure + " requires manual review without inventing Board evidence", async () => {
+    const { factory, sessions } = mockFactory();
+    const team = new Collaboration(shipmentBoard("memory"), factory);
+    const run = createRun(shipmentSchema.parse(example()), true);
+    for (let i = 0; i < 3; i++) await advance(run, team);
+    if (failure === "spoofed findings")
+      factory.review = async () =>
+        JSON.stringify({ findings: [{ specialist: "finance", finding: "invented" }] });
+    await advance(run, team);
+    if (failure === "interrupted launch") run.inquiry!.orchestration!.launching = true;
+    if (failure === "timeout") run.inquiry!.deadline = 0;
+    if (failure === "unauthorized tool")
+      factory.review = async () => JSON.stringify({ call: { tool: "dispatch" } });
+    for (let i = 0; i < 6 && run.inquiry; i++) await advance(run, team);
+    assert.equal(run.inquiry, undefined);
+    assert.equal(run.w.factory?.requiresApproval, true);
+    assert.equal(run.w.dispatch, undefined);
+    assert.ok(!run.w.execution?.some((e) => e.kind === "finding" || e.status === "running"));
+    if (failure !== "unauthorized tool") assert.equal(sessions.size, 0);
+  });
+}

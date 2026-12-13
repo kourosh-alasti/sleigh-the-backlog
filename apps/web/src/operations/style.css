@@ -1123,3 +1123,17 @@ pre {
   margin-left: 8px;
   font-size: 12px;
 }
+.trace-heading {
+  padding: 12px var(--pad);
+  background: var(--paper);
+  font-size: 13px;
+}
+.trace-parent {
+  color: var(--sub);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.event:focus {
+  outline: 2px solid #6543bc;
+  outline-offset: -2px;
+}

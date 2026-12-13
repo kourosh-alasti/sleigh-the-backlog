@@ -11,6 +11,7 @@ import {
   schedule,
   scheduleDispatch,
 } from "./operations.ts";
+import { cancelExecution, type Orchestration } from "./orchestration.ts";
 import { investigate, investigatePlans, collectInvestigation } from "./investigation.ts";
 import { enter, finish, record, timeline } from "./timeline.ts";
 
@@ -28,7 +29,7 @@ type Step =
   | "idle";
 export interface Run extends Operation {
   pendingTms?: Run;
-  inquiry?: { key: string; deadline: number } & (
+  inquiry?: { key: string; deadline: number; orchestration?: Orchestration } & (
     | { kind: "exception" }
     | { kind: "planning"; options: { id: string; driverId: string; label: string }[] }
   );
@@ -168,7 +169,10 @@ export function accept(run: Run, event: Action) {
     const phase = active(w);
     run.resume = { status: w.status, phaseStatus: w.phases[phase - 1].status };
   }
-  if (deliveryDuringHold) delete run.inquiry;
+  if (deliveryDuringHold) {
+    cancelExecution(run, "Superseded by proof of delivery");
+    delete run.inquiry;
+  }
   run.event = event;
   w.status = "running";
 }

@@ -14,6 +14,13 @@ export const money = (cents: number) =>
     minimumFractionDigits: cents % 100 ? 2 : 0,
   });
 export const percent = (value: number) => value.toFixed(1) + "%";
+export function duration(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 1) return ms + " ms";
+  if (seconds < 60) return seconds + "s";
+  if (seconds < 3600) return Math.floor(seconds / 60) + "m " + (seconds % 60) + "s";
+  return Math.floor(seconds / 3600) + "h " + (Math.floor(seconds / 60) % 60) + "m";
+}
 export const date = (at?: number | string) =>
   at === undefined
     ? "Pending"
