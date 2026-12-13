@@ -51,10 +51,11 @@ export function activityFeed(
     (e) => matchesPhase(e) && (tab === "All" || (tab === "Tools" && e.kind === "tool")),
   );
   // Prefer the trace in All so the same row gains timing, results and Board provenance as it runs.
-  const mirrored = new Set(calls.map((e) => e.boardId));
+  // Older failed traces can share a receipt with a different Board message.
+  const mirrored = new Map(calls.map((e) => [e.boardId, e.summary]));
   const visible = events.filter((e) => {
     if (!matchesPhase(e)) return false;
-    if (tab === "All") return !e.boardId || !mirrored.has(e.boardId);
+    if (tab === "All") return !e.boardId || mirrored.get(e.boardId) !== e.result;
     return category(e) === tab || (tab === "Exceptions" && e.agent === "exceptions");
   });
   const at = (e: Activity | ExecutionEntry) => ("at" in e ? e.at : e.startedAt);

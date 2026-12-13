@@ -391,9 +391,11 @@ export async function advanceOrchestration(run: Run, team: Collaboration) {
         kind: "recommendation",
         summary: "Manual review required",
       });
-    outcome.summary = "Manual review required";
+    // A verified receipt belongs to the exact text posted, even if the
+    // recommendation expired before the worker could accept it.
+    if (!outcome.boardId) outcome.summary = "Manual review required";
     delete outcome.output;
-    finish(outcome, error);
+    finish(outcome, outcome.boardId ? error + ". Manual review required." : error);
     cancelExecution(run, error);
     return null;
   }

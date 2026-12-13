@@ -220,6 +220,17 @@ for (const during of ["proposal", "recommendation"]) {
     assert.equal(outcomes[0].status, "failed");
     assert.equal(outcomes[0].output, undefined);
     assert.match(outcomes[0].error!, /timed out/);
+    const [outcome] = outcomes;
+    if (during === "recommendation") {
+      assert.ok(outcome.boardId);
+      const post = run.w.activity.find((a) => a.boardId === outcome.boardId);
+      assert.equal(outcome.summary, post?.result);
+      assert.match(outcome.summary, /offer_1/);
+      assert.match(outcome.error!, /Manual review required/);
+    } else {
+      assert.equal(outcome.boardId, undefined);
+      assert.equal(outcome.summary, "Manual review required");
+    }
     assert.ok(!run.w.execution!.some((e) => e.kind === during && e.status === "completed"));
   });
 }

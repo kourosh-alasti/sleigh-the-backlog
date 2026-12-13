@@ -89,3 +89,24 @@ test("All merges live execution with Board posts in time order and preserves too
   assert.deepEqual(activityFeed([post], entries, "Board", "all"), [post]);
   assert.deepEqual(activityFeed([post], undefined, "All", "all"), [post]);
 });
+
+test("All preserves the original Board message when a failed trace replaced its summary", () => {
+  const failed: ExecutionEntry = {
+    ...answer,
+    kind: "recommendation",
+    status: "failed",
+    summary: "Manual review required",
+    error: "Factory investigation timed out",
+  };
+  const post: Activity = {
+    phase: failed.phase,
+    at: failed.startedAt + 1,
+    agent: failed.agent,
+    tool: "board.post",
+    boardId: failed.boardId,
+    result: "Recommended: Offer to Alex [offer_1]",
+  };
+  assert.deepEqual(activityFeed([post], [failed], "All", "all"), [post, failed]);
+  const preserved = { ...failed, summary: post.result };
+  assert.deepEqual(activityFeed([post], [preserved], "All", "all"), [preserved]);
+});
