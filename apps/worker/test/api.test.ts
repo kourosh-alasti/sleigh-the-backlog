@@ -116,6 +116,7 @@ test("TMS imports, driver instructions and dispatch use the bridge, retries reta
     if (body.status === "in_transit") {
       assert.ok(body.instructions.pickup.address);
       assert.equal(body.dispatch.authorizedBy, "policy");
+      return Response.json({ applied: true, appliedAt: Date.now() });
     }
     return new Response(null, { status: 204 });
   });
@@ -195,6 +196,7 @@ for (const applied of [true, false]) {
       const team = new Collaboration(shipmentBoard("memory"));
       const input = example(id);
       let key = "";
+      let appliedAt = 0;
       let lookups = 0;
       let writes = 0;
       const tms = httpTms("https://example.invalid/", "token", async (url, init) => {
@@ -203,11 +205,14 @@ for (const applied of [true, false]) {
         if (request.method === "GET") {
           lookups++;
           assert.equal(request.url, "https://example.invalid/shipments/deadline/events/" + key);
-          return applied ? Response.json({ applied: true }) : new Response(null, { status: 410 });
+          return applied
+            ? Response.json({ applied: true, appliedAt })
+            : new Response(null, { status: 410 });
         }
         const body = await request.json();
         if (body.status === "in_transit") {
           writes++;
+          appliedAt = body.dispatch.at + 60000;
           key = request.headers.get("idempotency-key")!;
           assert.ok(body.dispatch.validUntil < Date.parse(input.manifest.pickup!.to!));
           return new Response(null, { status: 503 });
@@ -236,6 +241,7 @@ for (const applied of [true, false]) {
       assert.equal(result.status, applied ? "in_transit" : "needs_input");
       assert.equal(!!result.dispatch, applied);
       if (!applied) assert.match(result.exceptions.at(-1)!.reason, /deadline/);
+      else assert.equal(result.plan!.pickupAt, appliedAt + 12 * 60000);
     },
   );
 }
@@ -276,3 +282,54 @@ test("expiry before first dispatch write replans without looking up an unseen ke
   assert.equal(lookups, 0);
   assert.equal(dispatches, 0);
 });
+
+for (const lostAck of [false, true]) {
+  test(
+    lostAck
+      ? "an early TMS application retains its original pickup after a lost acknowledgement"
+      : "a delayed first TMS application consumes duty slack on retry",
+    async (t) => {
+      const start = Date.now();
+      let now = start;
+      t.mock.method(Date, "now", () => now);
+      const input = example("timing");
+      input.manifest.drivers![0].remainingMinutes = 550;
+      const attempts: { key: string | null; payload: string }[] = [];
+      const tms = httpTms("https://example.invalid/", "token", async (url, init) => {
+        const request = new Request(url, init);
+        if (request.method === "GET") return Response.json(input);
+        const payload = await request.text();
+        if (!JSON.parse(payload).dispatching) return new Response(null, { status: 204 });
+        attempts.push({ key: request.headers.get("idempotency-key"), payload });
+        if (attempts.length === 1) return new Response(null, { status: 503 });
+        return Response.json({ applied: true, appliedAt: lostAck ? start : now });
+      });
+      const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")), 1, tms);
+      t.after(() => worker.close());
+      await worker.importShipment("timing");
+      const offer = await settled(worker, "timing");
+      worker.send("timing", offer.version, { type: "driver", driverId: "d1", accepted: true });
+      const failed = await settled(worker, "timing");
+      assert.equal(failed.status, "failed");
+      now += 30 * 60000;
+      worker.send("timing", failed.version, { type: "retry" });
+      const dispatched = await settled(worker, "timing");
+      assert.equal(dispatched.status, "in_transit");
+      assert.equal(attempts.length, 2);
+      assert.deepEqual(attempts[0], attempts[1]);
+      const applied = lostAck ? start : now;
+      assert.equal(dispatched.dispatch!.appliedAt, applied);
+      assert.equal(dispatched.dispatch!.dutyEndsAt, start + 550 * 60000);
+      assert.equal(dispatched.plan!.pickupAt, applied + 12 * 60000);
+      assert.equal(dispatched.plan!.eta, applied + 486 * 60000);
+      worker.send("timing", dispatched.version, {
+        type: "disruption",
+        reason: "Diversion",
+        expenseCents: 0,
+        delayMinutes: 10,
+      });
+      const detour = await settled(worker, "timing");
+      assert.equal(detour.status, lostAck ? "in_transit" : "needs_input");
+    },
+  );
+}

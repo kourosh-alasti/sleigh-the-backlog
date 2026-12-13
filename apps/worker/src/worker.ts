@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { schedule } from "./operations.ts";
 import type { Tms } from "./tms.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { Action, Shipment, Summary, Workstream } from "@sleigh/workstreams";
@@ -151,7 +152,27 @@ export class Worker {
             recovering,
           });
           if (this.stopped) return;
-          if (dispatching && outcome === "expired") return this.expireDispatch(run);
+          if (dispatching) {
+            if (outcome === "expired") return this.expireDispatch(run);
+            const dispatch = next.w.dispatch!;
+            if (
+              !outcome ||
+              outcome.appliedAt < dispatch.at ||
+              outcome.appliedAt > Math.min(Date.now(), dispatch.validUntil)
+            )
+              throw new Error("Invalid TMS application time");
+            // Recalculate only the committed plan. Keep the original duty deadline
+            // and use the gateway's first application, never the acknowledgement time.
+            const { pickupAt, eta } = schedule(
+              next.w.manifest,
+              next.w.assignment!.distanceMiles,
+              next.w.delayMinutes,
+              outcome.appliedAt,
+            );
+            dispatch.appliedAt = outcome.appliedAt;
+            Object.assign(next.w.plan!, { pickupAt, eta });
+            next.w.phases[5].startedAt = outcome.appliedAt;
+          }
           next.w.version = run.w.version;
           next.w.activity.push({
             at: Date.now(),

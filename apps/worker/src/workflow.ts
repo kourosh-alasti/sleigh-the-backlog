@@ -218,10 +218,24 @@ async function respond(run: Run, team: Collaboration, event: Extract<Action, { t
   else run.step = "dispatch";
 }
 
+const reviewTimeout = 300_000;
+
 async function requestReview(run: Run, team: Collaboration) {
   const { w } = run;
   const key = randomUUID();
-  w.factory = { sessionId: w.factory!.sessionId, requestId: key, requestedAt: Date.now() };
+  const prior = w.factory!;
+  // New evidence needs a new verdict, but it cannot waive an earlier human gate.
+  w.factory = {
+    sessionId: prior.sessionId,
+    requiresApproval:
+      prior.requiresApproval ||
+      prior.review?.startsWith("HOLD") ||
+      (!prior.review &&
+        prior.requestedAt !== undefined &&
+        Date.now() >= prior.requestedAt + reviewTimeout),
+    requestId: key,
+    requestedAt: Date.now(),
+  };
   await team.update(w, 5, reviewPrompt(w, key));
   run.step = "review";
 }
@@ -234,7 +248,8 @@ async function dispatch(run: Run, team: Collaboration) {
   if (hard.length) return hold(run, team, 5, ["Replan required", ...hard]);
   const rules = [];
   if (!checks[5]) rules.push("Margin below policy");
-  if (w.factory?.review?.startsWith("HOLD")) rules.push("Factory review requested");
+  if (w.factory?.requiresApproval || w.factory?.review?.startsWith("HOLD"))
+    rules.push("Factory review requested");
   if (rules.length && !run.authorization) {
     record(w, 5, 7, "Awaiting dispatch decision", "waiting");
     const item = assess(w, 5, { type: "dispatch" }, "Dispatch outside policy", rules);
@@ -332,6 +347,7 @@ async function resolve(run: Run, team: Collaboration, item: Exception) {
   await notify(w, team, item);
   if (item.status === "awaiting_approval" || item.status === "needs_input") return;
   if (proposal.type === "dispatch") {
+    if (w.factory) w.factory.requiresApproval = false;
     if (item.status === "rejected")
       return hold(run, team, 5, ["Dispatch declined. Provide a revised manifest"]);
     run.authorization = item.decision!.by;
@@ -383,7 +399,8 @@ async function resolve(run: Run, team: Collaboration, item: Exception) {
     delete w.plan;
     delete w.financials;
     delete run.authorization;
-    if (w.factory) w.factory = { sessionId: w.factory.sessionId };
+    if (w.factory)
+      w.factory = { sessionId: w.factory.sessionId, requiresApproval: w.factory.requiresApproval };
     enter(w, 1);
     run.step = "intake";
   }
@@ -464,7 +481,7 @@ export async function advance(run: Run, team: Collaboration) {
       return offer(run, team);
     case "review": {
       const factory = w.factory!;
-      const deadline = factory.requestedAt! + 300_000;
+      const deadline = factory.requestedAt! + reviewTimeout;
       const report =
         Date.now() < deadline
           ? await team.factory!.review(factory.sessionId!, factory.requestId!)
@@ -472,6 +489,7 @@ export async function advance(run: Run, team: Collaboration) {
       const timely = Date.now() < deadline;
       if (!report && timely) return;
       factory.review = timely && report ? report : "HOLD Review timed out";
+      if (factory.review.startsWith("HOLD")) factory.requiresApproval = true;
       w.activity.push({
         at: Date.now(),
         agent: "coordinator",

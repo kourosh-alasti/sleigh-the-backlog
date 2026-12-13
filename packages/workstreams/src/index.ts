@@ -83,7 +83,13 @@ export interface Workstream extends Shipment {
   createdAt: number;
   updatedAt: number;
   channel: string;
-  factory?: { sessionId?: string; review?: string; requestedAt?: number; requestId?: string };
+  factory?: {
+    requiresApproval?: boolean;
+    sessionId?: string;
+    review?: string;
+    requestedAt?: number;
+    requestId?: string;
+  };
   status:
     | "running"
     | "needs_input"
@@ -101,7 +107,13 @@ export interface Workstream extends Shipment {
   offer?: Driver;
   assignment?: Driver;
   declined: string[];
-  dispatch?: { at: number; authorizedBy: string; dutyEndsAt: number; validUntil: number };
+  dispatch?: {
+    at: number;
+    appliedAt?: number;
+    authorizedBy: string;
+    dutyEndsAt: number;
+    validUntil: number;
+  };
   delayMinutes: number;
   expenseCents: number;
   delivery?: Extract<Action, { type: "deliver" }> & {

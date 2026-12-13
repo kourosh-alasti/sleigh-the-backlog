@@ -6,7 +6,16 @@ export interface Tms {
     w: Workstream,
     key: string,
     options: { dispatching: boolean; recovering: boolean },
-  ): Promise<void | "expired">;
+  ): Promise<void | "expired" | { appliedAt: number }>;
+}
+
+async function dispatchReceipt(response: Response) {
+  if (response.status === 410) return "expired" as const;
+  if (!response.ok) throw new Error("Dispatch outcome unknown");
+  const receipt = await response.json();
+  if (receipt?.applied !== true || !Number.isSafeInteger(receipt.appliedAt))
+    throw new Error("Missing TMS application time");
+  return { appliedAt: receipt.appliedAt as number };
 }
 
 // Bridge for a TMS or a driver messaging gateway. A gateway must deduplicate
@@ -38,10 +47,7 @@ export function httpTms(origin: string, token: string, transport: typeof fetch =
           signal: AbortSignal.timeout(10000),
           redirect: "error",
         });
-        if (receipt.status === 410) return "expired";
-        if (!receipt.ok || (await receipt.json()).applied !== true)
-          throw new Error("Dispatch outcome unknown");
-        return;
+        return dispatchReceipt(receipt);
       }
       const response = await transport(events, {
         method: "POST",
@@ -67,7 +73,7 @@ export function httpTms(origin: string, token: string, transport: typeof fetch =
           exception: w.exceptions.at(-1),
         }),
       });
-      if (dispatching && response.status === 410) return "expired";
+      if (dispatching) return dispatchReceipt(response);
       if (!response.ok) throw new Error("TMS update failed");
     },
   };

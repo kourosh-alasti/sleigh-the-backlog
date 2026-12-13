@@ -382,3 +382,40 @@ test("delivery supersedes a duty forecast without applying the detour or redispa
   assert.equal(w.exceptions.at(-1)!.status, "superseded");
   assert.equal(w.exceptions.at(-1)!.resolvedAt, w.delivery!.deliveredAt);
 });
+
+for (const timeout of [false, true]) {
+  test(
+    "Factory " +
+      (timeout ? "timeout" : "HOLD") +
+      " requires a decision even after a revised plan passes",
+    async () => {
+      let verdict = "HOLD Check driver";
+      const team = new Collaboration(shipmentBoard("memory"), {
+        async start() {
+          return "session";
+        },
+        async send() {},
+        async review() {
+          return verdict;
+        },
+      });
+      const { w, run, drive, decision } = setup(example(), team);
+      await drive();
+      accept(run, confirm);
+      await advance(run, team);
+      if (timeout) w.factory!.requestedAt = Date.now() - 301000;
+      await advance(run, team);
+      assert.equal(run.step, "dispatch");
+      assert.ok(w.factory!.review!.startsWith("HOLD"));
+      verdict = "PASS revised";
+      await drive({ ...traffic, delayMinutes: 1, expenseCents: 0 });
+      assert.equal(w.factory!.review, verdict);
+      assert.equal(w.factory!.requiresApproval, true);
+      assert.equal(w.status, "awaiting_approval");
+      assert.equal(w.dispatch, undefined);
+      assert.deepEqual(w.exceptions.at(-1)!.rules, ["Factory review requested"]);
+      await drive(decision());
+      assert.equal(w.dispatch!.authorizedBy, "operator");
+    },
+  );
+}
