@@ -457,12 +457,17 @@ test("dispatch timing hold reaches Board, Factory and TMS with durable status-on
   const dir = mkdtempSync(join(tmpdir(), "sleigh-notify-"));
   const file = join(dir, "worker.sqlite");
   const messages: string[] = [];
+  let failFactory = true;
   const board = shipmentBoard("memory");
   const team = new Collaboration(board, {
     async start() {
       return "review-session";
     },
     async send(_session, text) {
+      if (failFactory && text.includes("needs_input")) {
+        failFactory = false;
+        throw new Error("Factory unavailable after Board post");
+      }
       messages.push(text);
     },
     async review() {
@@ -495,7 +500,18 @@ test("dispatch timing hold reaches Board, Factory and TMS with durable status-on
   await worker.importShipment(id);
   const offer = await settled(worker, id);
   worker.send(id, offer.version, { type: "driver", driverId: "d1", accepted: true });
-  const failed = await settled(worker, id, 10000);
+  const factoryFailure = await settled(worker, id, 10000);
+  assert.equal(factoryFailure.status, "failed");
+  assert.equal(updates.length, 0);
+  const reason = factoryFailure.exceptions.at(-1)!.reason;
+  const posted = (await board.channel(factoryFailure.channel).messages()).messages.filter((m) =>
+    m.text.includes(reason),
+  );
+  assert.equal(posted.length, 1);
+  worker.send(id, factoryFailure.version, { type: "retry" });
+  worker.close();
+  worker = new Worker(file, team, 1, tms);
+  const failed = await settled(worker, id);
   assert.equal(failed.status, "failed");
   assert.ok(failed.dispatch?.receivedAt);
   assert.equal(failed.exceptions.at(-1)?.status, "needs_input");
@@ -514,12 +530,28 @@ test("dispatch timing hold reaches Board, Factory and TMS with durable status-on
   assert.equal(updates.length, 2);
   assert.deepEqual(updates[0], updates[1]);
   const boardMessages = (await board.channel(result.channel).messages()).messages;
+  assert.deepEqual(
+    result.activity.filter((a) => a.agent === "exceptions" && a.boardId).map((a) => a.boardId),
+    [posted[0].id],
+  );
   assert.equal(boardMessages.filter((m) => m.text.includes(hold.exception.reason)).length, 1);
   assert.equal(
     messages.filter((text) => text.includes(hold.exception.reason) && text.includes("needs_input"))
       .length,
     1,
   );
+  worker.send(id, result.version, {
+    type: "reconcile_dispatch",
+    appliedAt: result.dispatch!.at,
+    by: "operator",
+    note: "Verified",
+  });
+  const reconciled = await settled(worker, id);
+  const notices = reconciled.activity.filter((a) => a.agent === "exceptions" && a.boardId);
+  assert.equal(notices.length, 2);
+  assert.notEqual(notices[0].boardId, notices[1].boardId);
+  assert.match(notices[1].result, /resolved/);
+  assert.equal(dispatchKeys.length, 1);
 });
 
 test("a worker clock rollback preserves the raw receipt and permits verification after recovery", async (t) => {
@@ -564,4 +596,31 @@ test("a worker clock rollback preserves the raw receipt and permits verification
   assert.equal(verified.dispatch!.scheduleStartAt, start);
   assert.equal(verified.dispatch!.dutyEndsAt, held.dispatch!.dutyEndsAt);
   assert.equal(dispatches, 1);
+});
+
+test("replaying a Board operation uses the original report even if the estimate changes", async (t) => {
+  const board = shipmentBoard("memory");
+  const team = new Collaboration(board);
+  const worker = new Worker(":memory:", team, 1000);
+  t.after(() => worker.close());
+  const w = worker.create(shipmentSchema.parse(example("reports")));
+  const before = structuredClone(w);
+  const original = await team.publish({ w, operationId: "original" }, 2, "scheduling", "ETA 10:00");
+  before.version += 2;
+  const replayed = await team.publish(
+    { w: before, operationId: "original" },
+    2,
+    "scheduling",
+    "ETA 10:01",
+  );
+  assert.equal(replayed, original);
+  assert.deepEqual(before.activity, w.activity);
+  const fresh = await team.publish(
+    { w: before, operationId: "replan" },
+    2,
+    "scheduling",
+    "ETA 10:01",
+  );
+  assert.notEqual(fresh, original);
+  assert.equal((await board.channel(w.channel).messages()).messages.length, 2);
 });

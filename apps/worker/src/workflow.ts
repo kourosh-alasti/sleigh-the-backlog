@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Action, Exception, Phase, PhaseId, Shipment, Workstream } from "@sleigh/workstreams";
-import { Collaboration, planningPrompt, reviewPrompt } from "./collaboration.ts";
+import { Collaboration, planningPrompt, reviewPrompt, type Operation } from "./collaboration.ts";
 import { applyDisruption, assess, notify } from "./exceptions.ts";
 import {
   intake,
@@ -25,9 +25,7 @@ type Step =
   | "authorize"
   | "close"
   | "idle";
-export interface Run {
-  w: Workstream;
-  operationId: string;
+export interface Run extends Operation {
   pendingTms?: Run;
   step: Step;
   event?: Action;
@@ -152,7 +150,7 @@ function active(w: Workstream): PhaseId {
 
 async function hold(run: Run, team: Collaboration, id: PhaseId, errors: string[]) {
   const item = assess(run.w, id, { type: "correction" }, errors.join(". "));
-  await notify(run.w, team, item);
+  await notify(run, team, item);
   run.step = "idle";
 }
 
@@ -179,7 +177,7 @@ async function offer(run: Run, team: Collaboration) {
   await Promise.all([
     (async () => {
       analyze(w, driver);
-      await team.publish(w, 3, "finance", JSON.stringify(w.financials));
+      await team.publish(run, 3, "finance", JSON.stringify(w.financials));
     })(),
     (async () => {
       [
@@ -191,7 +189,7 @@ async function offer(run: Run, team: Collaboration) {
       ].forEach((value, i) => record(w, 4, i, value));
       record(w, 4, 5, "Offered " + driver.payCents + " cents", "waiting");
       await team.publish(
-        w,
+        run,
         4,
         "driver",
         `Request confirmation from ${driver.id} for ${driver.payCents} cents`,
@@ -210,7 +208,7 @@ async function respond(run: Run, team: Collaboration, event: Extract<Action, { t
   if (!event.accepted) {
     w.declined.push(d.id);
     record(w, 4, 7, d.id + " declined, checking alternatives", "waiting");
-    await team.publish(w, 4, "driver", d.id + " declined");
+    await team.publish(run, 4, "driver", d.id + " declined");
     w.phases[2] = timeline()[2];
     delete w.financials;
     enter(w, 3);
@@ -220,7 +218,7 @@ async function respond(run: Run, team: Collaboration, event: Extract<Action, { t
   w.assignment = { ...d, payCents: event.payCents ?? d.payCents };
   if (w.assignment.payCents !== d.payCents) {
     analyze(w, w.assignment);
-    await team.publish(w, 3, "finance", JSON.stringify(w.financials));
+    await team.publish(run, 3, "finance", JSON.stringify(w.financials));
   }
   record(w, 4, 5, w.assignment.payCents + " cents confirmed");
   record(w, 4, 6, d.id + " accepted");
@@ -237,7 +235,12 @@ async function respond(run: Run, team: Collaboration, event: Extract<Action, { t
       requirements: m.requirements,
     }),
   );
-  await team.publish(w, 4, "driver", d.id + " accepted. Pickup and delivery instructions issued.");
+  await team.publish(
+    run,
+    4,
+    "driver",
+    d.id + " accepted. Pickup and delivery instructions issued.",
+  );
   finish(w, 4, "assignment");
   enter(w, 5);
   if (w.factory) await requestReview(run, team);
@@ -279,7 +282,7 @@ async function dispatch(run: Run, team: Collaboration) {
   if (rules.length && !run.authorization) {
     record(w, 5, 7, "Awaiting dispatch decision", "waiting");
     const item = assess(w, 5, { type: "dispatch" }, "Dispatch outside policy", rules);
-    await notify(w, team, item);
+    await notify(run, team, item);
     run.step = "idle";
     return;
   }
@@ -287,7 +290,7 @@ async function dispatch(run: Run, team: Collaboration) {
   const authorizedBy = run.authorization ?? "policy";
   record(w, 5, 7, authorizedBy);
   w.dispatch = { at, authorizedBy, dutyEndsAt, validUntil };
-  await team.publish(w, 5, "coordinator", "Dispatch authorized");
+  await team.publish(run, 5, "coordinator", "Dispatch authorized");
   await team.update(w, 5, "Dispatch authorized. Monitor for reported exceptions.");
   w.activity.push({
     phase: 5,
@@ -337,7 +340,8 @@ function deliver(w: Workstream, event: Extract<Action, { type: "deliver" }>) {
   enter(w, 7);
 }
 
-async function close(w: Workstream, team: Collaboration) {
+async function close(run: Run, team: Collaboration) {
+  const { w } = run;
   const d = w.delivery!;
   [
     d.deliveredAt,
@@ -352,7 +356,7 @@ async function close(w: Workstream, team: Collaboration) {
     { profitCents: d.profitCents, costCents: d.costCents },
   ].forEach((value, i) => record(w, 7, i, JSON.stringify(value)));
   await team.publish(
-    w,
+    run,
     7,
     "reconciliation",
     `Closed with ${d.profitCents} cents gross profit and ${d.discrepancies.length} discrepancies`,
@@ -370,7 +374,7 @@ async function resolve(run: Run, team: Collaboration, item: Exception) {
   const { w } = run;
   const proposal = item.proposal;
   if (proposal.type === "disruption" && item.status === "resolved") applyDisruption(w, item);
-  await notify(w, team, item);
+  await notify(run, team, item);
   if (item.status === "awaiting_approval" || item.status === "needs_input") return;
   if (proposal.type === "dispatch") {
     if (w.factory) w.factory.requiresApproval = false;
@@ -386,7 +390,7 @@ async function resolve(run: Run, team: Collaboration, item: Exception) {
     w.phases[item.phase - 1].status = run.resume!.phaseStatus;
     if (item.status === "resolved") {
       await team.publish(
-        w,
+        run,
         item.phase,
         "monitor",
         `Revised ETA: ${w.plan?.eta ?? "pending plan"}. Total extra expense: ${w.expenseCents} cents`,
@@ -452,7 +456,7 @@ async function handle(run: Run, team: Collaboration, event: Action) {
         tool: "tms.reconcileDispatch",
         result: JSON.stringify(event),
       });
-      await notify(w, team, issue);
+      await notify(run, team, issue);
       return;
     }
     case "deliver":
@@ -505,14 +509,14 @@ export async function advance(run: Run, team: Collaboration) {
     case "intake": {
       const issues = intake(w);
       if (issues.length) return hold(run, team, 1, issues);
-      await team.publish(w, 1, "intake", "Manifest validated");
+      await team.publish(run, 1, "intake", "Manifest validated");
       finish(w, 1, "manifest");
       enter(w, 2);
       run.step = "plan";
       return;
     }
     case "plan": {
-      const issues = await plan(w, team);
+      const issues = await plan(run, team);
       if (issues.length) return hold(run, team, 2, issues);
       if (w.factory) await team.update(w, 2, planningPrompt(w));
       finish(w, 2, "plan");
@@ -545,7 +549,7 @@ export async function advance(run: Run, team: Collaboration) {
       return;
     }
     case "notify_timing_hold":
-      await notify(w, team, transitHold(w)!);
+      await notify(run, team, transitHold(w)!);
       w.status = "needs_input";
       run.step = "idle";
       return;
@@ -558,7 +562,7 @@ export async function advance(run: Run, team: Collaboration) {
     case "authorize":
       return dispatch(run, team);
     case "close":
-      await close(w, team);
+      await close(run, team);
       run.step = "idle";
       return;
     case "idle":

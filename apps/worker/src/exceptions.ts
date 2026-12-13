@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Exception, PhaseId, Proposal, Workstream } from "@sleigh/workstreams";
-import type { Collaboration } from "./collaboration.ts";
+import type { Collaboration, Operation } from "./collaboration.ts";
 import { estimate, schedule } from "./operations.ts";
 
 function projection(w: Workstream, delayMinutes: number, now: number) {
@@ -93,14 +93,15 @@ export function assess(
   return item;
 }
 
-export async function notify(w: Workstream, team: Collaboration, item: Exception) {
+export async function notify(operation: Operation, team: Collaboration, item: Exception) {
+  const { w } = operation;
   const text = [
     item.reason,
     item.status,
     ...item.rules,
     `Change: ${item.expenseCents} cents, ${item.delayMinutes} min`,
   ].join(" · ");
-  await team.publish(w, item.phase, "exceptions", text);
+  await team.publish(operation, item.phase, "exceptions", text);
   await team.update(
     w,
     item.phase,

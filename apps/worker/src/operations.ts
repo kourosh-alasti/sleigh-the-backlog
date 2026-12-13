@@ -1,5 +1,5 @@
 import type { Driver, Financials, Manifest, Workstream } from "@sleigh/workstreams";
-import type { Collaboration } from "./collaboration.ts";
+import type { Collaboration, Operation } from "./collaboration.ts";
 import { finish, record } from "./timeline.ts";
 
 const minute = 60_000;
@@ -98,7 +98,8 @@ export function eligible(w: Workstream, now: number) {
     .sort((a, b) => a.distanceMiles - b.distanceMiles || a.payCents - b.payCents);
 }
 
-export async function plan(w: Workstream, team: Collaboration) {
+export async function plan(operation: Operation, team: Collaboration) {
+  const { w } = operation;
   const m = w.manifest;
   const now = Date.now();
   const load = freight(m);
@@ -145,7 +146,9 @@ export async function plan(w: Workstream, team: Collaboration) {
     ],
   };
   const ids = await Promise.all(
-    Object.entries(jobs).map(([agent, run]) => team.publish(w, 2, agent, JSON.stringify(run()))),
+    Object.entries(jobs).map(([agent, run]) =>
+      team.publish(operation, 2, agent, JSON.stringify(run())),
+    ),
   );
   const reports = await team.collect(w, ids);
   const findings = reports.flatMap((text): ReturnType<typeof check>[] => JSON.parse(text));

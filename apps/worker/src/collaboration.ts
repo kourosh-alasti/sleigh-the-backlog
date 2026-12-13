@@ -112,6 +112,11 @@ export function reviewPrompt(w: Workstream, key: string) {
   return `Review this plan with the specialists. Respond with exactly one line starting "${key} PASS" or "${key} HOLD", followed by the reason. Money is in cents and timestamps are epoch milliseconds or ISO 8601. Evidence: ${JSON.stringify(evidence)}`;
 }
 
+export interface Operation {
+  w: Workstream;
+  operationId: string;
+}
+
 export class Collaboration {
   private board: ReturnType<typeof board>;
   factory?: Factory;
@@ -120,15 +125,21 @@ export class Collaboration {
     this.factory = factory;
   }
 
-  async publish(w: Workstream, phase: PhaseId, agent: string, text: string) {
+  async publish({ w, operationId }: Operation, phase: PhaseId, agent: string, text: string) {
+    // Failed transitions roll back activity, but retries advance the API version.
+    // Count only this agent's posts so parallel agents cannot change the key.
+    // Board returns the original message (including text) on an idempotent replay.
+    const ordinal = w.activity.filter(
+      (a) => a.boardId && a.phase === phase && a.agent === agent,
+    ).length;
     const message = await this.board.as(agent).post(w.channel, {
-      id: `${w.channel.split("/")[1]}-${w.version}-${phase}-${agent}-${w.exceptions.length}`,
+      id: `${operationId}-post-${phase}-${agent}-${ordinal}`,
       text,
       labels: { phase: String(phase) },
       noSync: true,
     });
     w.activity.push({
-      at: Date.now(),
+      at: Date.parse(message.createdAt),
       phase,
       agent,
       tool: "board.post",
