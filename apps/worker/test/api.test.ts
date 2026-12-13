@@ -239,3 +239,40 @@ for (const applied of [true, false]) {
     },
   );
 }
+
+test("expiry before first dispatch write replans without looking up an unseen key", async (t) => {
+  const input = example("unsent");
+  input.manifest.drivers![0].remainingMinutes = 516;
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const team = new Collaboration(shipmentBoard("memory"));
+  const publish = team.publish.bind(team);
+  t.mock.method(team, "publish", async (...args: Parameters<typeof publish>) => {
+    const result = await publish(...args);
+    if (args[1] === 5 && args[2] === "coordinator") now += 1000;
+    return result;
+  });
+  let lookups = 0;
+  let dispatches = 0;
+  const tms = httpTms("https://example.invalid/", "token", async (url, init) => {
+    const request = new Request(url, init);
+    if (request.url.endsWith("/unsent")) return Response.json(input);
+    if (request.method === "GET") {
+      lookups++;
+      return new Response(null, { status: 404 });
+    }
+    if ((await request.json()).dispatching) dispatches++;
+    return new Response(null, { status: 204 });
+  });
+  const worker = new Worker(":memory:", team, 1, tms);
+  t.after(() => worker.close());
+  await worker.importShipment("unsent");
+  const offer = await settled(worker, "unsent");
+  worker.send("unsent", offer.version, { type: "driver", driverId: "d1", accepted: true });
+  const result = await settled(worker, "unsent");
+  assert.equal(result.status, "needs_input");
+  assert.match(result.exceptions.at(-1)!.reason, /deadline/);
+  assert.equal(result.dispatch, undefined);
+  assert.equal(lookups, 0);
+  assert.equal(dispatches, 0);
+});

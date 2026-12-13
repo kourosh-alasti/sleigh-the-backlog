@@ -348,3 +348,37 @@ test("a pre-dispatch change retires the old Factory PASS and sends updated figur
   await drive();
   assert.equal(w.status, "in_transit");
 });
+
+test("delivery supersedes a duty forecast without applying the detour or redispatching", async () => {
+  const input = example();
+  input.manifest.drivers![0].remainingMinutes = 520;
+  const { w, run, drive } = setup(input);
+  const proof: Action = {
+    type: "deliver",
+    proof: "signed-POD",
+    received: [{ sku: "BOX", quantity: 120, damaged: 0 }],
+    detentionCents: 0,
+    additionalCents: 0,
+  };
+  await drive();
+  assert.throws(() => accept(run, proof), Conflict);
+  await drive(confirm);
+  const dispatch = w.dispatch;
+  const estimate = w.financials!.totalCostCents;
+  await drive({ ...traffic, delayMinutes: 20 });
+  assert.equal(w.status, "needs_input");
+  assert.throws(
+    () => accept(run, { ...proof, received: [{ sku: "BOX", quantity: 121, damaged: 0 }] }),
+    Conflict,
+  );
+  await drive(proof);
+  assert.equal(w.status, "closed");
+  assert.equal(w.dispatch, dispatch);
+  assert.equal(w.activity.filter((a) => a.tool === "tms.dispatch").length, 1);
+  assert.equal(w.delivery!.proof, proof.proof);
+  assert.equal(w.delivery!.costCents, estimate);
+  assert.equal(w.expenseCents, 0);
+  assert.equal(w.delayMinutes, 0);
+  assert.equal(w.exceptions.at(-1)!.status, "superseded");
+  assert.equal(w.exceptions.at(-1)!.resolvedAt, w.delivery!.deliveredAt);
+});

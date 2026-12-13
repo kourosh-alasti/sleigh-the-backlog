@@ -49,6 +49,13 @@ export function createRun(shipment: Shipment, remote: boolean): Run {
 }
 
 export class Conflict extends Error {}
+function dutyForecast(w: Workstream) {
+  return w.exceptions.findLast(
+    (item) =>
+      item.phase === 6 && item.proposal.type === "disruption" && item.status === "needs_input",
+  );
+}
+
 export function accept(run: Run, event: Action) {
   const { w } = run;
   if (event.type === "retry") {
@@ -80,7 +87,9 @@ export function accept(run: Run, event: Action) {
     if (w.status !== "awaiting_response" || event.driverId !== w.offer?.id)
       throw new Conflict("No matching offer");
   } else if (event.type === "deliver") {
-    if (w.status !== "in_transit") throw new Conflict("Shipment has not been dispatched");
+    const held = w.status === "needs_input" && dutyForecast(w);
+    if (!w.dispatch || w.delivery || (w.status !== "in_transit" && !held))
+      throw new Conflict("No active dispatch for delivery");
     const seen = new Set<string>();
     for (const line of event.received) {
       const item = w.manifest.items.find((i) => i.sku === line.sku);
@@ -276,6 +285,12 @@ function deliver(w: Workstream, event: Extract<Action, { type: "deliver" }>) {
     profitCents: invoiceCents - costCents,
     deliveredAt: Date.now(),
   };
+  // An observed delivery supersedes the unaccepted forecast, including its expense.
+  const forecast = dutyForecast(w);
+  if (forecast) {
+    forecast.status = "superseded";
+    forecast.resolvedAt = w.delivery.deliveredAt;
+  }
   record(w, 6, 0, "Delivery reported");
   finish(w, 6, "activity");
   enter(w, 7);

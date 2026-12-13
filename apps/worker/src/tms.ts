@@ -2,7 +2,11 @@ import { shipmentSchema, type Shipment, type Workstream } from "@sleigh/workstre
 
 export interface Tms {
   load(id: string): Promise<Shipment>;
-  publish(w: Workstream, key: string, dispatching: boolean): Promise<void | "expired">;
+  publish(
+    w: Workstream,
+    key: string,
+    options: { dispatching: boolean; recovering: boolean },
+  ): Promise<void | "expired">;
 }
 
 // Bridge for a TMS or a driver messaging gateway. A gateway must deduplicate
@@ -23,11 +27,12 @@ export function httpTms(origin: string, token: string, transport: typeof fetch =
       if (shipment.shipmentId !== id) throw new Error("Wrong TMS shipment");
       return shipment;
     },
-    async publish(w, key, dispatching) {
+    async publish(w, key, { dispatching, recovering }) {
       // Never replay an expired dispatch as a write. The gateway must atomically
       // check the key before its deadline and retain the outcome for reconciliation.
       const events = new URL("shipments/" + encodeURIComponent(w.shipmentId) + "/events", url);
       if (dispatching && Date.now() > (w.dispatch?.validUntil ?? 0)) {
+        if (!recovering) return "expired";
         const receipt = await transport(new URL(events.href + "/" + encodeURIComponent(key)), {
           headers,
           signal: AbortSignal.timeout(10000),

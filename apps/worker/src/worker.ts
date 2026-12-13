@@ -111,6 +111,13 @@ export class Worker {
     run.w.error = error;
     this.commit(run);
   }
+  private expireDispatch(run: Run) {
+    delete run.pendingTms;
+    delete run.authorization;
+    run.operationId = randomUUID();
+    run.step = "expired";
+    this.commit(run);
+  }
   private async tick(id: string) {
     this.timers.delete(id);
     this.busy.add(id);
@@ -121,6 +128,7 @@ export class Worker {
         run.launchAttempted = true;
         this.db.prepare("UPDATE shipments SET data=? WHERE id=?").run(JSON.stringify(run), id);
       }
+      if (run.w.source === "tms" && !this.tms) throw new Error("Missing TMS integration");
       const next = run.pendingTms ?? structuredClone(run);
       if (!run.pendingTms) await advance(next, this.team);
       if (this.stopped) return;
@@ -130,22 +138,20 @@ export class Worker {
           next.w.source === "tms" &&
           (next.w.status !== "running" || run.step === "plan" || run.event)
         ) {
+          const recovering = !!run.pendingTms;
+          const dispatching = !run.w.dispatch && !!next.w.dispatch;
+          if (dispatching && !recovering && Date.now() > next.w.dispatch!.validUntil)
+            return this.expireDispatch(run);
           // Save the exact outgoing transition before doing I/O. Retrying a failed
           // write must not re-run agent work or change the payload under its key.
           run.pendingTms = next;
           this.db.prepare("UPDATE shipments SET data=? WHERE id=?").run(JSON.stringify(run), id);
-          if (!this.tms) throw new Error("Missing TMS integration");
-          const dispatching = !run.w.dispatch && !!next.w.dispatch;
-          const outcome = await this.tms.publish(next.w, run.operationId, dispatching);
+          const outcome = await this.tms!.publish(next.w, run.operationId, {
+            dispatching,
+            recovering,
+          });
           if (this.stopped) return;
-          if (dispatching && outcome === "expired") {
-            delete run.pendingTms;
-            delete run.authorization;
-            run.operationId = randomUUID();
-            run.step = "expired";
-            this.commit(run);
-            return;
-          }
+          if (dispatching && outcome === "expired") return this.expireDispatch(run);
           next.w.version = run.w.version;
           next.w.activity.push({
             at: Date.now(),

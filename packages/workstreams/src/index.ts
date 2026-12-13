@@ -64,7 +64,7 @@ export interface Exception {
   delayMinutes: number;
   projectedEta?: number;
   rules: string[];
-  status: "needs_input" | "awaiting_approval" | "resolved" | "rejected";
+  status: "needs_input" | "awaiting_approval" | "resolved" | "rejected" | "superseded";
   decision?: Extract<Action, { type: "decision" }>;
   createdAt: number;
   resolvedAt?: number;
