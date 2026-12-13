@@ -1,0 +1,62 @@
+# Shipment worker
+
+Use Node 24.18+ and the workspace's pnpm version. From the repository root, run
+`pnpm install --frozen-lockfile`, then `pnpm --filter @sleigh/worker dev`. In a second terminal run
+`pnpm --filter @sleigh/worker demo`. For compiled mode, run `pnpm exec turbo run build --filter=@sleigh/worker` and `pnpm --filter @sleigh/worker start`. Run `pnpm test` for the offline suite.
+
+The demo posts [a sample manifest](src/example.ts), follows the live stream, confirms the preferred driver, simulates a 20-minute detour costing $25 and submits proof of delivery. The original estimate earns $522 on $1,850 of revenue. The detour brings profit to $497. The script stops for any human decision.
+
+Run **one worker process per SQLite file** on persistent disk. The default path is `apps/worker/.data/shipments.sqlite`. The worker saves each transition, resumes running shipments after a restart and sleeps between external events. Local Vercel Board stores its own data under `apps/worker/.board`. Keep both directories private. The worker defaults to loopback on port 3100. Use `WORKER_HOST`, `WORKER_PORT` and `WORKER_DB` to override these settings. Root `.env` and `.env.local` are loaded by the package scripts.
+
+## Connecting a web server
+
+The workspace package [@sleigh/workstreams](../../packages/workstreams/src/index.ts) exports a fetch client, request schemas and snapshot types. A server can depend on it via `workspace:*`. Keep the worker private. Authenticate users and check shipment access and approval privileges before proxying requests. Derive the decision's `by` value from the authenticated session. The worker trusts the calling service and has no per-user access control. Set `WORKER_TOKEN` for bearer authentication. A token is required for non-loopback binding and hosted integrations. Use TLS outside loopback.
+
+```ts
+import { workerClient } from "@sleigh/workstreams";
+
+const client = workerClient("http://127.0.0.1:3100", process.env.WORKER_TOKEN);
+const snapshot = await client.get(shipmentId);
+if (snapshot.status === "awaiting_response" && snapshot.offer) {
+  await client.send(shipmentId, snapshot.version, {
+    type: "driver",
+    driverId: snapshot.offer.id,
+    accepted: true,
+  });
+}
+
+// Return this streaming Response from an authorized same-origin route.
+const response = await client.live(shipmentId, request.signal);
+```
+
+| Endpoint                     | Client                   | Result                                      |
+| ---------------------------- | ------------------------ | ------------------------------------------- |
+| GET /health                  | —                        | Public liveness check                       |
+| POST /workstreams            | create(input)            | Start from a supplied snapshot              |
+| POST /imports/:id            | importShipment(id)       | Retrieve from the configured TMS bridge     |
+| GET /workstreams             | list()                   | Summaries, newest change first              |
+| GET /live                    | liveList(signal)         | SSE `workstreams` carrying the current list |
+| GET /workstreams/:id         | get(id)                  | Full workstream                             |
+| GET /workstreams/:id/live    | live(id, signal)         | SSE `workstream` carrying the full snapshot |
+| POST /workstreams/:id/events | send(id, version, event) | Queue a validated event                     |
+
+Use JSON for POST requests. Accepted work returns HTTP 202 and the saved snapshot. Send `{version, event}` with the **latest** version. A duplicate shipment ID, stale version, busy worker or invalid transition returns 409. Refresh before retrying. Invalid payloads return 400. Both streams send the latest state immediately on connect and coalesce changes for slow readers. Close the browser EventSource when the shipment closes.
+
+For a timeline, render `phases` in order, count completed tasks and subtract `startedAt` from `completedAt` or the current time. Timestamps are epoch milliseconds except for ISO appointment windows. Expand each phase with its tasks, agents, `dependsOn`, matching `activity` and `exceptions`. The phase's `artifact` names the corresponding snapshot field. Board posts include their message IDs. Display all external text as plain text.
+
+## Events and decisions
+
+[Input schemas](../../packages/workstreams/src/input.ts) define the complete contract. Money is integer US cents. Supply the customer, verified stop data, freight, route mileage, cost inputs, and driver availability from the TMS. The worker uses the supplied mileage and speed to compute travel time. Address verification, road distances, availability, remaining duty minutes and toll estimates come from upstream. Snapshot mode simulates reservations and driver messaging within each shipment. It does not coordinate shared fleet or stock across shipments.
+
+- `revise` supplies a full replacement manifest to fix a hold or replan while waiting for a driver or in transit. An in-transit revision describes the remaining trip from its new pickup. Supply revised base financials including any sunk cost. Prior disruption expenses carry over. Releasing an assignment or changing the rate requires approval by default.
+- `driver` names the offered `driverId` with `accepted` and optional negotiated `payCents`. Declines trigger another eligibility search and repricing. Exhaustion requests new data.
+- `decision` names the pending `exceptionId` with `approved`, `by` and optional `note`. Approval cannot bypass missing stock, documents, capacity, hours or infeasible appointments. Dispatch rechecks these after a wait.
+- `disruption` supplies `reason`, `delayMinutes` and `expenseCents`. The default per-event limits are 30 minutes and $100. The worker also checks the delivery window and 20% minimum margin. Pending proposals leave the current plan unchanged. Set per-shipment overrides in `policy`.
+- `deliver` supplies a proof reference and `received` lines with SKU, quantity and damaged count. Missing SKUs count as shortages. Optional `actualCostCents` is the complete final cost including disruptions. It defaults to the updated estimate. Detention and additional charges increase the invoice. Settlement uses confirmed compensation. Reconciliation records discrepancies and amounts without issuing payments.
+- `retry` resumes a failed operation. For an ambiguous Factory launch, check Factory first and pass the existing `factorySessionId` to attach it. Retrying without that ID starts a new session.
+
+## Optional integrations
+
+- **Vercel Board** uses the SDK's local backend by default. Set `WORKER_BOARD=hosted` with Board credentials and team access to post to a hosted board. Each shipment gets a separate channel. The five planning profiles post concurrently. The coordinator reads their reports before financial analysis and driver coordination begin.
+- **Factory** is enabled by `FACTORY_COMPUTER_ID` and `FACTORY_API_KEY`. Use a dedicated computer with Workstreams enabled. The worker creates one session, sends planning reports and operating figures for specialist review, and forwards exceptions, dispatch and closeout. It polls for the matching review every five seconds. A HOLD or five-minute timeout requires human review. The worker enforces the deterministic checks even on PASS. With Factory disabled, the same checks run locally without remote agents. Hosted integrations send shipment data outside the process and may incur costs.
+- **TMS** imports use `TMS_URL` and `TMS_TOKEN`. Implement a bearer-authenticated gateway with `GET shipments/:id` returning a ShipmentInput and `POST shipments/:id/events` accepting [the update payload](src/tms.ts). Both paths are relative to the configured base URL. Apply reservations, offers, instructions, dispatch and closeout from the changes in state. Deduplicate by `Idempotency-Key` and acknowledge with 2xx. The worker persists pending writes for retry. Return driver replies and delivery through the worker events endpoint. Direct snapshot submissions never write to the TMS.

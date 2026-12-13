@@ -1,0 +1,56 @@
+import { shipmentSchema, type Shipment, type Workstream } from "@sleigh/workstreams";
+
+export interface Tms {
+  load(id: string): Promise<Shipment>;
+  publish(w: Workstream, key: string): Promise<void>;
+}
+
+// Bridge for a TMS or a driver messaging gateway. A gateway must deduplicate
+// Idempotency-Key before making reservations, dispatching or sending messages.
+export function httpTms(origin: string, token: string, transport: typeof fetch = fetch): Tms {
+  const url = new URL(origin);
+  if (!url.pathname.endsWith("/")) url.pathname += "/";
+  const headers = { Authorization: "Bearer " + token };
+  return {
+    async load(id) {
+      const response = await transport(new URL("shipments/" + encodeURIComponent(id), url), {
+        headers,
+        signal: AbortSignal.timeout(10000),
+        redirect: "error",
+      });
+      if (!response.ok) throw new Error("TMS lookup failed");
+      const shipment = shipmentSchema.parse(await response.json());
+      if (shipment.shipmentId !== id) throw new Error("Wrong TMS shipment");
+      return shipment;
+    },
+    async publish(w, key) {
+      const response = await transport(
+        new URL("shipments/" + encodeURIComponent(w.shipmentId) + "/events", url),
+        {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
+          redirect: "error",
+          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify({
+            status: w.status,
+            plan: w.plan,
+            offer: w.offer,
+            assignment: w.assignment,
+            instructions: w.assignment
+              ? {
+                  pickup: w.manifest.pickup,
+                  destination: w.manifest.destination,
+                  requirements: w.manifest.requirements,
+                }
+              : undefined,
+            financials: w.financials,
+            dispatch: w.dispatch,
+            delivery: w.delivery,
+            exception: w.exceptions.at(-1),
+          }),
+        },
+      );
+      if (!response.ok) throw new Error("TMS update failed");
+    },
+  };
+}

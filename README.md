@@ -20,3 +20,8 @@ Create an account and open the account page in two tabs. Change the display name
 - **Realtime** uses a server-side Neon subscription scoped to that user's profile. The browser receives updates over a same-origin event stream and never receives the database URL or Realtime secret.
 
 The app requires no custom database migrations.
+
+## Shipment worker
+
+Run `pnpm --filter @sleigh/worker dev` and, in a second terminal, `pnpm --filter @sleigh/worker demo`.
+The [worker guide](apps/worker/README.md) covers the seven phases, shared TypeScript client, live streams, approval events, and optional Factory, Board and TMS connections. The standalone demo needs no web or Neon setup.

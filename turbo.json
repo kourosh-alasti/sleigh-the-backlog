@@ -20,6 +20,20 @@
     },
     "typecheck": {
       "dependsOn": ["^typecheck"]
+    },
+    "@sleigh/worker#dev": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": [
+        "WORKER_*",
+        "BOARD_*",
+        "FACTORY_API_KEY",
+        "FACTORY_COMPUTER_ID",
+        "VERCEL_ORG_ID",
+        "VERCEL_OIDC_TOKEN",
+        "TMS_URL",
+        "TMS_TOKEN"
+      ]
     }
   }
 }
