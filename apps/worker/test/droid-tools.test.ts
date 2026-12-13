@@ -241,3 +241,47 @@ test("pending revisions use proposed stock and lane without modifying the active
   assert.equal(w.manifest.routeMiles, 370);
   assert.equal(w.manifest.items[0].available, 150);
 });
+
+test("drivers who qualify as appointment wait shrinks can be proposed without aliasing the shortlist", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const input = shipmentSchema.parse(example());
+  input.manifest.pickup.from = new Date(now + 60 * 60000).toISOString();
+  input.manifest.drivers[0].remainingMinutes = 562;
+  const run = createRun(input, false);
+  const team = new Collaboration(shipmentBoard("memory"));
+  await advance(run, team);
+  await advance(run, team);
+  const { w } = run;
+  assert.deepEqual(w.plan!.candidates, ["d2"]);
+  const request = { tool: "propose", driver: 0 };
+  assert.throws(() => invokeDroidTool(w, undefined, request));
+  now += 3 * 60000;
+  assert.partialDeepStrictEqual(invokeDroidTool(w, undefined, { tool: "drivers" }).result, {
+    rows: [{ slot: 0, eligible: true }],
+  });
+  const offer = invokeDroidTool(w, undefined, request).offer!;
+  assert.equal(offer.driverId, "d1");
+  assert.notEqual(
+    offer.id,
+    invokeDroidTool(w, undefined, { tool: "propose", driver: 1 }).offer!.id,
+  );
+  run.preferred = offer.driverId;
+  await advance(run, team);
+  assert.equal(w.offer?.id, "d1");
+});
+
+test("dispatch keep is unavailable after the pickup cutoff", async (t) => {
+  const { w, step, run } = await planned();
+  w.policy.minimumMarginPct = 99;
+  await step();
+  accept(run, { type: "driver", driverId: w.offer!.id, offerId: w.offer!.offerId, accepted: true });
+  await step();
+  await step();
+  const item = w.exceptions.at(-1)!;
+  assert.equal(item.proposal.type, "dispatch");
+  const keep = { tool: "propose", strategy: "keep" };
+  assert.equal(invokeDroidTool(w, item, keep).resolution?.id, "keep");
+  t.mock.method(Date, "now", () => Date.parse(w.manifest.pickup.to!));
+  assert.throws(() => invokeDroidTool(w, item, keep), /feasible/);
+});

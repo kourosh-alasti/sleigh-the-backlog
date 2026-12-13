@@ -72,7 +72,7 @@ export function resolutions(
     return [];
   const options: Resolution[] = [];
   function current(id: string, label: string, delayMinutes: number, expenseCents: number) {
-    if (!w.dispatch && event.type === "disruption") {
+    if (!w.dispatch) {
       const timing = schedule(
         w.manifest,
         driver!.distanceMiles,

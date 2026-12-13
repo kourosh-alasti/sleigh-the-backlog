@@ -159,3 +159,67 @@ for (const failure of ["spoofed findings", "interrupted launch", "unauthorized t
     if (failure !== "unauthorized tool") assert.equal(sessions.size, 0);
   });
 }
+
+async function readyForDecision() {
+  const { factory } = mockFactory();
+  const team = new Collaboration(shipmentBoard("memory"), factory);
+  const shipment = shipmentSchema.parse(example());
+  shipment.manifest.drivers[1].name = shipment.manifest.drivers[0].name;
+  const run = createRun(shipment, true);
+  for (let i = 0; i < 35 && !run.inquiry?.orchestration?.synthesis; i++) await advance(run, team);
+  assert.ok(run.inquiry?.orchestration?.synthesis);
+  factory.review = async () =>
+    JSON.stringify({
+      proposals: ["offer_0", "offer_1"].map((id) => ({ id, reasoning: "Meets pickup" })),
+      recommendedId: "offer_1",
+      reasoning: "More duty available",
+    });
+  return { team, run };
+}
+
+test("same-name proposals have distinct Board receipts and replay independently", async () => {
+  const { team, run } = await readyForDecision();
+  const retry = structuredClone(run);
+  await advance(run, team);
+  await advance(retry, team);
+  const proposals = run.w.execution!.filter((e) => e.kind === "proposal");
+  assert.equal(proposals.length, 2);
+  assert.notEqual(proposals[0].id, proposals[1].id);
+  assert.notEqual(proposals[0].boardId, proposals[1].boardId);
+  for (const [i, p] of proposals.entries()) {
+    assert.ok(p.boardId);
+    assert.ok(run.w.activity.find((a) => a.boardId === p.boardId)?.result.includes("offer_" + i));
+    assert.equal(retry.w.execution!.find((e) => e.id === p.id)?.boardId, p.boardId);
+  }
+  assert.equal(retry.preferred, "d2");
+});
+
+for (const during of ["proposal", "recommendation"]) {
+  test("expiry during Board " + during + " produces a single manual outcome", async (t) => {
+    const { team, run } = await readyForDecision();
+    const deadline = run.inquiry!.deadline;
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const exchange = team.droids.exchange.bind(team.droids);
+    const sent: string[] = [];
+    team.droids.exchange = async (...args) => {
+      sent.push(args[1].kind);
+      const result = await exchange(...args);
+      if (args[1].kind === during) now = deadline;
+      return result;
+    };
+    await advance(run, team);
+    assert.equal(run.preferred, undefined);
+    assert.equal(run.w.factory?.requiresApproval, true);
+    assert.deepEqual(
+      sent,
+      during === "proposal" ? ["proposal"] : ["proposal", "proposal", "recommendation"],
+    );
+    const outcomes = run.w.execution!.filter((e) => e.kind === "recommendation");
+    assert.equal(outcomes.length, 1);
+    assert.equal(outcomes[0].status, "failed");
+    assert.equal(outcomes[0].output, undefined);
+    assert.match(outcomes[0].error!, /timed out/);
+    assert.ok(!run.w.execution!.some((e) => e.kind === during && e.status === "completed"));
+  });
+}

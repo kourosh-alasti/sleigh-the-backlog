@@ -54,8 +54,9 @@ function propose(
     )
       throw new Error("No eligible first offer for this slot");
     const index = w.plan.candidates.indexOf(driver.id);
-    if (index < 0) throw new Error("Driver was not in the planned fleet");
-    const id = "offer_" + index;
+    // Waiting for an appointment can shrink the remaining duty requirement.
+    // Keep initial shortlist IDs stable and use a distinct namespace for late arrivals.
+    const id = index < 0 ? "eligible_" + w.manifest.drivers.indexOf(driver) : "offer_" + index;
     return {
       offer: { id, driverId: driver.id, label: "Offer to " + driver.name },
       result: {

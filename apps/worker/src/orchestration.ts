@@ -3,6 +3,8 @@ import { z } from "zod";
 import { investigationSchema, type ExecutionEntry, type Investigation } from "@sleigh/workstreams";
 import type { Collaboration } from "./collaboration.ts";
 import { invokeDroidTool, toolInstructions, toolRequest } from "./droid-tools.ts";
+import { resolutions } from "./exceptions.ts";
+import { eligible } from "./operations.ts";
 import type { Run } from "./workflow.ts";
 
 const role = investigationSchema.shape.findings.element.shape.specialist;
@@ -254,6 +256,22 @@ function verifiedFindings(run: Run) {
     .map((job) => ({ specialist: job.role, finding: job.finding! }));
 }
 
+function availableOptions(run: Run) {
+  const inquiry = run.inquiry!;
+  const now = Date.now();
+  if (inquiry.kind === "planning") {
+    const drivers = new Set(eligible(run.w, now).map((d) => d.id));
+    return inquiry.options.filter((o) => drivers.has(o.driverId));
+  }
+  const item = run.w.exceptions.at(-1)!;
+  const known = new Set(item.resolutions?.map((o) => o.id));
+  return resolutions(run.w, item, now).filter((o) => known.has(o.id));
+}
+
+function checkDeadline(run: Run) {
+  if (Date.now() >= run.inquiry!.deadline) throw new Error("Expired");
+}
+
 async function progress(run: Run, team: Collaboration): Promise<Investigation | undefined> {
   const inquiry = run.inquiry!;
   const state = inquiry.orchestration!;
@@ -278,10 +296,10 @@ async function progress(run: Run, team: Collaboration): Promise<Investigation | 
     if (results.some((r) => r.status === "fulfilled" && r.value)) state.revision++;
     return;
   }
-  const options =
-    inquiry.kind === "planning" ? inquiry.options : (run.w.exceptions.at(-1)?.resolutions ?? []);
+
   const findings = verifiedFindings(run);
   if (!state.synthesis) {
+    const options = availableOptions(run);
     const request = randomUUID();
     const proposals = run.w
       .execution!.filter(
@@ -309,6 +327,7 @@ async function progress(run: Run, team: Collaboration): Promise<Investigation | 
   }
   const raw = await team.factory!.review(session, state.synthesis, true);
   if (raw === undefined) return;
+  const options = availableOptions(run);
   const answer = decision.parse(JSON.parse(raw));
   const ids = new Set(answer.proposals.map((p) => p.id));
   if (
@@ -317,53 +336,65 @@ async function progress(run: Run, team: Collaboration): Promise<Investigation | 
     (answer.recommendedId === null ? ids.size !== 0 : !ids.has(answer.recommendedId))
   )
     throw new Error("Unverified proposal");
-  if (Date.now() >= inquiry.deadline) throw new Error("Expired");
   for (const p of answer.proposals) {
+    checkDeadline(run);
     const option = options.find((o) => o.id === p.id)!;
     const proposal = entry(run, {
       agent: "coordinator",
       kind: "proposal",
-      summary: option.label + " · " + p.reasoning,
+      summary: option.label + " [" + p.id + "] · " + p.reasoning,
       output: { id: p.id },
     });
     await team.droids.exchange(run, proposal, proposal.summary);
+    checkDeadline(run);
     finish(proposal);
   }
-  const recommended = options.find((o) => o.id === answer.recommendedId);
+  checkDeadline(run);
+  const recommended = availableOptions(run).find((o) => o.id === answer.recommendedId);
+  if (answer.recommendedId && !recommended) throw new Error("Expired recommendation");
   const record = entry(run, {
     agent: "coordinator",
     kind: "recommendation",
     summary:
-      (recommended ? "Recommended: " + recommended.label : "Request corrections") +
+      (recommended
+        ? "Recommended: " + recommended.label + " [" + recommended.id + "]"
+        : "Request corrections") +
       " · " +
       answer.reasoning,
     output: { recommendedId: answer.recommendedId },
   });
   await team.droids.exchange(run, record, record.summary);
+  checkDeadline(run);
+  if (answer.recommendedId && !availableOptions(run).some((o) => o.id === answer.recommendedId))
+    throw new Error("Expired recommendation");
   finish(record);
   return { ...answer, findings };
 }
 
 export async function advanceOrchestration(run: Run, team: Collaboration) {
   try {
-    if (Date.now() >= run.inquiry!.deadline) throw new Error("Expired");
+    checkDeadline(run);
     const report = await progress(run, team);
-    if (Date.now() >= run.inquiry!.deadline) throw new Error("Expired");
+    checkDeadline(run);
     return report;
   } catch {
     const error =
       Date.now() >= run.inquiry!.deadline
         ? "Factory investigation timed out"
         : "Factory could not verify specialist evidence";
-    cancelExecution(run, error);
-    finish(
+    const outcome =
+      run.w.execution?.find(
+        (e) => e.inquiryId === run.inquiry!.key && e.kind === "recommendation",
+      ) ??
       entry(run, {
         agent: "coordinator",
         kind: "recommendation",
         summary: "Manual review required",
-      }),
-      error,
-    );
+      });
+    outcome.summary = "Manual review required";
+    delete outcome.output;
+    finish(outcome, error);
+    cancelExecution(run, error);
     return null;
   }
 }
