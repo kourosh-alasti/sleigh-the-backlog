@@ -1,0 +1,37 @@
+packages/workstreams/src/index.ts
+  s_a79e035dd7e200::t_f2e4a27ed82cd3 3-9,11,65-75,77-79
+apps/web/src/operations/review.tsx
+  s_a79e035dd7e200::t_2be5610a6c5bee 13-16,18-21,23,33-37,39-41,43-44,46-49,51-59,61,64-65,71-72,74-81,83-128,135,139-143,163-168,191,248,271-275,277-281
+apps/worker/src/collaboration.ts
+  s_a79e035dd7e200::t_f2e4a27ed82cd3 19-21,23,60,76-77,107,119
+packages/workstreams/src/input.ts
+  s_a79e035dd7e200::t_f2e4a27ed82cd3 100,108-109,138-151,153-154,156-163
+apps/tms/src/events.ts
+  s_a79e035dd7e200::t_f2e4a27ed82cd3 36-39,41-42,124-125,176-180,182-183
+apps/web/src/operations/activity.tsx
+  s_a79e035dd7e200::t_2be5610a6c5bee 107-108,110,112-114
+apps/web/src/operations/style.css
+  s_a79e035dd7e200::t_2be5610a6c5bee 1088-1125
+apps/worker/src/worker.ts
+  s_a79e035dd7e200::t_2be5610a6c5bee 153,158,200,202-203
+apps/web/src/operations/detail.tsx
+  s_a79e035dd7e200::t_2be5610a6c5bee 289-290,292,294-295,297
+apps/worker/src/exceptions.ts
+  s_a79e035dd7e200::t_99e6b2c89b7b2a 2,4,34-37,39-90,92-97,99-108,110-112,114-130,132-137,152-153,184-192,210-212,219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "827600bcc5940e6596d659b22c8646583d058463",
+  "prompts": {},
+  "sessions": {
+    "s_a79e035dd7e200": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a271a3-776e-7ee2-8baa-3622b36dedcc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
