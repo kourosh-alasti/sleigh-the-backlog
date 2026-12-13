@@ -1,0 +1,30 @@
+apps/tms/src/views.ts
+  s_a79e035dd7e200::t_fb7bb898786e4d 14,416,471
+apps/tms/src/events.ts
+  s_a79e035dd7e200::t_81d6898114cddf 105,107,126
+  s_a79e035dd7e200::t_fb7bb898786e4d 3,106,108-117,128-132,134-138,140,143-149,194-195,197-201,206,208-209,214
+apps/worker/src/worker.ts
+  s_a79e035dd7e200::t_fb7bb898786e4d 202-209,224
+apps/worker/src/workflow.ts
+  s_a79e035dd7e200::t_fb7bb898786e4d 82-85,135,161,181,186-191,193-197,558-564,568-573,604-605,607-608
+apps/worker/test/api.test.ts
+  s_a79e035dd7e200::t_81d6898114cddf 900-921
+apps/tms/src/bridge.ts
+  s_a79e035dd7e200::t_81d6898114cddf 70-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e36ca2130c789d24b0ee2cc81af3b3f3c9108471",
+  "prompts": {},
+  "sessions": {
+    "s_a79e035dd7e200": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a271a3-776e-7ee2-8baa-3622b36dedcc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
