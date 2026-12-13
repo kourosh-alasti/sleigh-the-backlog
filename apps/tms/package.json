@@ -6,7 +6,8 @@
     "build": "tsc",
     "dev": "node --watch --env-file-if-exists=../../.env --env-file-if-exists=../../.env.local src/app.ts",
     "start": "node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.local dist/app.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "node --test test/*.test.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",

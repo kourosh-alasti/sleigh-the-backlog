@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { serve } from "@hono/node-server";
+import { workerClient } from "@sleigh/workstreams";
+import { accessFor, operations } from "./operations.ts";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { contextStorage } from "hono/context-storage";
@@ -35,9 +37,16 @@ async function currentUser() {
   return data?.user;
 }
 
-app.get("/", async (c) =>
-  (await currentUser()) ? c.redirect("/account") : c.html(await signInView()),
+const client = workerClient(
+  process.env.WORKER_URL ?? "http://127.0.0.1:" + (process.env.WORKER_PORT ?? 3100),
+  process.env.WORKER_TOKEN,
 );
+app.route("/operations", operations(client, currentUser));
+app.get("/", async (c) => {
+  const user = await currentUser();
+  if (!user) return c.html(await signInView());
+  return c.redirect(accessFor(user) ? "/operations" : "/account");
+});
 app.get("/sign-up", (c) => c.html(signUpView()));
 
 app.post("/sign-up", async (c) => {
@@ -59,7 +68,7 @@ app.post("/sign-up", async (c) => {
       ),
     );
   }
-  return c.redirect("/account", 303);
+  return c.redirect("/", 303);
 });
 
 app.post("/sign-in", async (c) => {
@@ -75,7 +84,7 @@ app.post("/sign-in", async (c) => {
       return c.html(await signInView("Check whether you need to verify your email."), 403);
     return c.html(await signInView("Sign-in failed. Please try again."), 400);
   }
-  return c.redirect("/account", 303);
+  return c.redirect("/", 303);
 });
 
 app.post("/sign-out", async (c) => {
@@ -87,7 +96,9 @@ app.get("/account", async (c) => {
   const user = await currentUser();
   if (!user) return c.redirect("/");
   const name = await readProfileName(user.id);
-  return name === null ? c.text("Account not found.", 404) : c.html(await accountView(name));
+  return name === null
+    ? c.text("Account not found.", 404)
+    : c.html(await accountView(name, user.id, !!accessFor(user)));
 });
 
 function validName(name: unknown): name is string {
@@ -99,10 +110,22 @@ app.post("/profile", async (c) => {
   if (!user) return c.text("Sign in first.", 401);
   const { name } = await c.req.parseBody();
   if (!validName(name)) {
-    return c.html(await accountView(user.name, "Enter a name with 1 to 80 characters."), 400);
+    return c.html(
+      await accountView(
+        user.name,
+        user.id,
+        !!accessFor(user),
+        "Enter a name with 1 to 80 characters.",
+      ),
+      400,
+    );
   }
   const { error } = await auth.updateUser({ name: name.trim() });
-  if (error) return c.html(await accountView(user.name, "Could not save your name."), 503);
+  if (error)
+    return c.html(
+      await accountView(user.name, user.id, !!accessFor(user), "Could not save your name."),
+      503,
+    );
   return c.redirect("/account", 303);
 });
 

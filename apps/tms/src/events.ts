@@ -52,19 +52,11 @@ export const eventTypes = {
     summary: "Proof of delivery arrives; completion and invoicing follow",
     fields: [{ name: "damaged", label: "Damaged units", kind: "number", value: 0 }],
   },
-  "approval.granted": {
-    summary: "Stand-in for the dispatcher approving the pending exception",
-    fields: [{ name: "by", label: "Approved by", kind: "text", value: "Dispatcher" }],
-  },
-  "approval.rejected": {
-    summary: "Stand-in for the dispatcher rejecting the pending exception",
-    fields: [{ name: "by", label: "Rejected by", kind: "text", value: "Dispatcher" }],
-  },
 } satisfies Record<string, { summary: string; fields: Field[] }>;
 
 export type EventType = keyof typeof eventTypes;
 export const isEventType = (value: unknown): value is EventType =>
-  typeof value === "string" && value in eventTypes;
+  typeof value === "string" && Object.hasOwn(eventTypes, value);
 
 // JSON Schema registered on the board for the "tms-event@1" data block.
 export const eventSchema = {
@@ -72,7 +64,22 @@ export const eventSchema = {
   required: ["id", "type", "shipmentId", "occurredAt", "source", "data"],
   properties: {
     id: { type: "string" },
-    type: { enum: Object.keys(eventTypes) },
+    // Board schema versions are immutable. Retired approvals remain part of
+    // the v1 wire format, but isEventType excludes them from the simulator and watcher.
+    type: {
+      enum: [
+        "shipment.created",
+        "driver.accepted",
+        "driver.declined",
+        "driver.delayed",
+        "inventory.shortage",
+        "pallet.updated",
+        "destination.changed",
+        "shipment.delivered",
+        "approval.granted",
+        "approval.rejected",
+      ],
+    },
     shipmentId: { type: "string" },
     occurredAt: { type: "string" },
     source: { type: "string" },
@@ -131,9 +138,6 @@ export function applyToTms(
     }
     case "shipment.delivered":
       return { proof: "POD-" + s.id, damaged: number(input.damaged, 0) };
-    case "approval.granted":
-    case "approval.rejected":
-      return { by: text(input.by, "Dispatcher") };
     default:
       return {};
   }
@@ -180,18 +184,6 @@ export function toCommand(event: TmsEvent, w: Workstream): ShipmentEvent {
           damaged: index === 0 ? Math.min(item.quantity, Number(data.damaged)) : 0,
         })),
       };
-    case "approval.granted":
-    case "approval.rejected": {
-      const exception = w.exceptions.at(-1);
-      if (!exception || exception.status !== "awaiting_approval")
-        throw new Error("No approval is pending");
-      return {
-        type: "decision",
-        exceptionId: exception.id,
-        approved: event.type === "approval.granted",
-        by: String(data.by),
-      };
-    }
     default:
       throw new Error("Unsupported event " + event.type);
   }

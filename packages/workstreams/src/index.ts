@@ -131,7 +131,24 @@ export interface Workstream extends Shipment {
 }
 export type Summary = Pick<Workstream, "shipmentId" | "version" | "status" | "updatedAt"> & {
   customer: string;
+  origin: string;
+  destination: string;
+  driver?: string;
+  phase: Pick<Phase, "id" | "name">;
+  completedTasks: number;
+  totalTasks: number;
+  profitCents?: number;
+  marginPct?: number;
+  outstanding: Pick<Exception, "id" | "reason" | "status" | "createdAt">[];
 };
+
+export class WorkerError extends Error {
+  status: number;
+  constructor(status: number, detail: string) {
+    super(`Worker ${status}: ${detail}`);
+    this.status = status;
+  }
+}
 
 // Server-side client. Forward the stream from an authenticated same-origin route.
 export function workerClient(origin: string, token?: string) {
@@ -147,7 +164,7 @@ export function workerClient(origin: string, token?: string) {
       },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error(`Worker ${response.status}: ${await response.text()}`);
+    if (!response.ok) throw new WorkerError(response.status, await response.text());
     return response;
   }
   async function json<T>(path: string, body?: unknown): Promise<T> {
