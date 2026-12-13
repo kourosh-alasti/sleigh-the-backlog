@@ -127,11 +127,11 @@ export function signUpView(message?: string) {
   );
 }
 
-export function accountView(name: string, message?: string, id?: string, access?: boolean) {
+export function accountView(name: string, id: string, access: boolean, message?: string) {
   return layout(
     "Your account",
     html`${access ? html`<p><a href="/operations">Open operations</a></p>` : ""}
-      ${id ? html`<p>Account ID <code>${id}</code></p>` : ""}
+      <p>Account ID <code>${id}</code></p>
       <p>Display name: <strong id="profile-name">${name}</strong></p>
       <p id="live-status" role="status">Connecting to live updates…</p>
       ${message ? html`<p role="alert">${message}</p>` : ""}

@@ -13,7 +13,14 @@ const options = {
 
 if (process.argv.includes("--watch")) {
   const bundler = await context(options);
-  await bundler.watch();
+  try {
+    await bundler.watch();
+    // watch() schedules the first build but can return before the assets exist.
+    await bundler.rebuild();
+  } catch (error) {
+    await bundler.dispose();
+    throw error;
+  }
   const server = spawn(
     process.execPath,
     [

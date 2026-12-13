@@ -98,7 +98,7 @@ app.get("/account", async (c) => {
   const name = await readProfileName(user.id);
   return name === null
     ? c.text("Account not found.", 404)
-    : c.html(await accountView(name, undefined, user.id, !!accessFor(user)));
+    : c.html(await accountView(name, user.id, !!accessFor(user)));
 });
 
 function validName(name: unknown): name is string {
@@ -110,10 +110,22 @@ app.post("/profile", async (c) => {
   if (!user) return c.text("Sign in first.", 401);
   const { name } = await c.req.parseBody();
   if (!validName(name)) {
-    return c.html(await accountView(user.name, "Enter a name with 1 to 80 characters."), 400);
+    return c.html(
+      await accountView(
+        user.name,
+        user.id,
+        !!accessFor(user),
+        "Enter a name with 1 to 80 characters.",
+      ),
+      400,
+    );
   }
   const { error } = await auth.updateUser({ name: name.trim() });
-  if (error) return c.html(await accountView(user.name, "Could not save your name."), 503);
+  if (error)
+    return c.html(
+      await accountView(user.name, user.id, !!accessFor(user), "Could not save your name."),
+      503,
+    );
   return c.redirect("/account", 303);
 });
 
