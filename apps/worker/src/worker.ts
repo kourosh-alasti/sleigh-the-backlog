@@ -179,10 +179,17 @@ export class Worker {
             recovering,
           });
           if (this.stopped) return;
+          const publishedStatus = next.w.status;
           if (dispatching) {
             if (outcome === "expired") return this.expireDispatch(run);
             if (!outcome) throw new Error("Missing TMS dispatch receipt");
             confirmDispatch(next.w, outcome.appliedAt);
+            if (next.w.status === "needs_input") {
+              // Commit the receipt and exception before notifying anyone. The
+              // next transition gets a fresh operation key and cannot dispatch.
+              next.step = "notify_timing_hold";
+              next.w.status = "running";
+            }
           }
           next.w.version = run.w.version;
           next.w.activity.push({
@@ -190,7 +197,7 @@ export class Worker {
             phase: next.w.phases.find((p) => p.status !== "completed")?.id ?? 7,
             agent: "coordinator",
             tool: "tms.publish",
-            result: next.w.status,
+            result: publishedStatus,
           });
         }
         next.operationId = randomUUID();

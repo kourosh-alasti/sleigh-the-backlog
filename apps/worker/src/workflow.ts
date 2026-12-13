@@ -21,6 +21,7 @@ type Step =
   | "review"
   | "dispatch"
   | "expired"
+  | "notify_timing_hold"
   | "authorize"
   | "close"
   | "idle";
@@ -88,7 +89,13 @@ export function accept(run: Run, event: Action) {
       dispatch.scheduleStartAt !== undefined ||
       transitHold(w)?.proposal.type !== "correction" ||
       event.appliedAt < dispatch.at ||
-      event.appliedAt > Math.min(dispatch.validUntil, dispatch.receivedAt)
+      // A rollback makes receivedAt unusable as an upper bound. Wait for
+      // the worker clock to recover and keep the original expiry binding.
+      event.appliedAt >
+        Math.min(
+          dispatch.validUntil,
+          dispatch.receivedAt < dispatch.at ? Date.now() : dispatch.receivedAt,
+        )
     )
       throw new Conflict("Expected a verified time inside the original dispatch window");
   } else if (event.type === "disruption") {
@@ -97,6 +104,7 @@ export function accept(run: Run, event: Action) {
       run.step === "launch" ||
       run.step === "close" ||
       run.step === "expired" ||
+      run.step === "notify_timing_hold" ||
       run.step === "authorize"
     )
       throw new Conflict("Resolve the active step first");
@@ -536,6 +544,11 @@ export async function advance(run: Run, team: Collaboration) {
       run.step = "dispatch";
       return;
     }
+    case "notify_timing_hold":
+      await notify(w, team, transitHold(w)!);
+      w.status = "needs_input";
+      run.step = "idle";
+      return;
     case "expired":
       record(w, 5, 7, "TMS dispatch expired", "blocked");
       return hold(run, team, 5, [

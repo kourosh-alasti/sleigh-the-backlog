@@ -10,14 +10,14 @@ import { example } from "../src/example.ts";
 import { Worker } from "../src/worker.ts";
 import { httpTms } from "../src/tms.ts";
 
-function settled(worker: Worker, id: string): Promise<Workstream> {
+function settled(worker: Worker, id: string, timeout = 3000): Promise<Workstream> {
   const w = worker.get(id)!;
   if (w.status !== "running") return Promise.resolve(w);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       stop();
       reject(new Error("Workstream timed out"));
-    }, 3000);
+    }, timeout);
     const stop = worker.subscribe(id, (next) => {
       if (next.status === "running") return;
       clearTimeout(timer);
@@ -450,4 +450,118 @@ test("a confirmed receipt past validUntil cannot extend the original deadline", 
   assert.equal(closed.status, "closed");
   assert.equal(closed.exceptions.at(-1)?.status, "superseded");
   assert.equal(dispatchCount(), 1);
+});
+
+test("dispatch timing hold reaches Board, Factory and TMS with durable status-only retries", async (t) => {
+  const id = "notice";
+  const dir = mkdtempSync(join(tmpdir(), "sleigh-notify-"));
+  const file = join(dir, "worker.sqlite");
+  const messages: string[] = [];
+  const board = shipmentBoard("memory");
+  const team = new Collaboration(board, {
+    async start() {
+      return "review-session";
+    },
+    async send(_session, text) {
+      messages.push(text);
+    },
+    async review() {
+      return "PASS verified";
+    },
+  });
+  const dispatchKeys: string[] = [];
+  const updates: { key: string; payload: string }[] = [];
+  const tms = httpTms("https://example.invalid/", "token", async (url, init) => {
+    const request = new Request(url, init);
+    if (request.method === "GET") return Response.json(example(id));
+    const payload = await request.text();
+    const body = JSON.parse(payload);
+    const key = request.headers.get("idempotency-key")!;
+    if (body.dispatching) {
+      dispatchKeys.push(key);
+      return Response.json({ applied: true, appliedAt: body.dispatch.at - 6000 });
+    }
+    if (body.status === "needs_input") {
+      updates.push({ key, payload });
+      if (updates.length === 1) return new Response(null, { status: 503 });
+    }
+    return new Response(null, { status: 204 });
+  });
+  let worker = new Worker(file, team, 1, tms);
+  t.after(() => {
+    worker.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await worker.importShipment(id);
+  const offer = await settled(worker, id);
+  worker.send(id, offer.version, { type: "driver", driverId: "d1", accepted: true });
+  const failed = await settled(worker, id, 10000);
+  assert.equal(failed.status, "failed");
+  assert.ok(failed.dispatch?.receivedAt);
+  assert.equal(failed.exceptions.at(-1)?.status, "needs_input");
+  assert.equal(updates.length, 1);
+  assert.notEqual(updates[0].key, dispatchKeys[0]);
+  const hold = JSON.parse(updates[0].payload);
+  assert.equal(hold.dispatching, false);
+  assert.equal(hold.exception.id, failed.exceptions.at(-1)!.id);
+  assert.equal(hold.dispatch.appliedAt, failed.dispatch.appliedAt);
+  worker.send(id, failed.version, { type: "retry" });
+  worker.close();
+  worker = new Worker(file, team, 1, tms);
+  const result = await settled(worker, id);
+  assert.equal(result.status, "needs_input");
+  assert.equal(dispatchKeys.length, 1);
+  assert.equal(updates.length, 2);
+  assert.deepEqual(updates[0], updates[1]);
+  const boardMessages = (await board.channel(result.channel).messages()).messages;
+  assert.equal(boardMessages.filter((m) => m.text.includes(hold.exception.reason)).length, 1);
+  assert.equal(
+    messages.filter((text) => text.includes(hold.exception.reason) && text.includes("needs_input"))
+      .length,
+    1,
+  );
+});
+
+test("a worker clock rollback preserves the raw receipt and permits verification after recovery", async (t) => {
+  const id = "rollback";
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  let dispatches = 0;
+  const tms = httpTms("https://example.invalid/", "token", async (url, init) => {
+    const request = new Request(url, init);
+    if (request.method === "GET") return Response.json(example(id));
+    if ((await request.json()).dispatching) {
+      dispatches++;
+      now = start - 1;
+      return Response.json({ applied: true, appliedAt: start });
+    }
+    return new Response(null, { status: 204 });
+  });
+  const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")), 1, tms);
+  t.after(() => worker.close());
+  await worker.importShipment(id);
+  const offer = await settled(worker, id);
+  worker.send(id, offer.version, { type: "driver", driverId: "d1", accepted: true });
+  const held = await settled(worker, id);
+  assert.equal(held.status, "needs_input");
+  assert.equal(held.dispatch!.receivedAt, start - 1);
+  const correction = {
+    type: "reconcile_dispatch" as const,
+    appliedAt: start,
+    by: "dispatcher",
+    note: "Confirmed against logs",
+  };
+  assert.throws(() => worker.send(id, held.version, correction));
+  now = start + 1000;
+  assert.throws(() => worker.send(id, held.version, { ...correction, appliedAt: now + 1 }));
+  now = held.dispatch!.validUntil + 1000;
+  assert.throws(() => worker.send(id, held.version, { ...correction, appliedAt: now }));
+  worker.send(id, held.version, correction);
+  const verified = await settled(worker, id);
+  assert.equal(verified.status, "in_transit");
+  assert.equal(verified.dispatch!.receivedAt, start - 1);
+  assert.equal(verified.dispatch!.scheduleStartAt, start);
+  assert.equal(verified.dispatch!.dutyEndsAt, held.dispatch!.dutyEndsAt);
+  assert.equal(dispatches, 1);
 });

@@ -106,6 +106,7 @@ export async function notify(w: Workstream, team: Collaboration, item: Exception
     item.phase,
     JSON.stringify({
       exception: item.proposal.type,
+      reason: item.phase === 6 && item.proposal.type === "correction" ? item.reason : undefined,
       status: item.status,
       delayMinutes: item.delayMinutes,
       expenseCents: item.expenseCents,
