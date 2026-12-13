@@ -1,0 +1,46 @@
+apps/worker/src/workflow.ts
+  s_e65ac647a75736::t_4168dfcc1e08ed 208,212-213,215-217,222-223,316,318,337,453-456,471-474
+  s_e65ac647a75736::t_e909f512311399 15,75,209-211,214,239,317,452,457-459,470
+packages/workstreams/src/index.ts
+  s_e65ac647a75736::t_c841a33fcb5f5d 2,65,104,123-124,145
+apps/worker/test/api.test.ts
+  s_e65ac647a75736::t_4168dfcc1e08ed 152-166,169-180,183,186-240
+  s_e65ac647a75736::t_3d8827d10fe2e8 6,151,167-168,181-182,184-185,241
+apps/worker/src/api.ts
+  s_e65ac647a75736::t_4168dfcc1e08ed 14-21
+apps/worker/src/tms.ts
+  s_e65ac647a75736::t_74e228176677de 30,48
+  s_e65ac647a75736::t_4168dfcc1e08ed 32,34,36-38,41-47,49-65
+  s_e65ac647a75736::t_e909f512311399 5,26-29,31,35,39-40
+apps/worker/README.md
+  s_e65ac647a75736::t_74e228176677de 13,54,61,63-68
+apps/worker/src/worker.ts
+  s_e65ac647a75736::t_4168dfcc1e08ed 139,141,144-145
+  s_e65ac647a75736::t_e909f512311399 138,142-143,146-148
+apps/worker/test/workflow.test.ts
+  s_e65ac647a75736::t_3d8827d10fe2e8 252,257-258,266-267,274,279,281-282,285-286,292,294-295,308,310-311,315-316,330,332,348,350
+  s_e65ac647a75736::t_4168dfcc1e08ed 253-256,259-265,268-273,275-278,280,283-284,287-291,293,296-307,309,312-314,317-329,331,333-347,349
+apps/worker/src/operations.ts
+  s_e65ac647a75736::t_c841a33fcb5f5d 207,211,231,240-241
+  s_e65ac647a75736::t_4168dfcc1e08ed 232-239
+apps/worker/src/exceptions.ts
+  s_e65ac647a75736::t_c841a33fcb5f5d 4,7-9,11-14,26-32,51-52,64,76,119,124,126-127,129-135
+  s_e65ac647a75736::t_74e228176677de 6,44,46,79,118,120-123,128
+  s_e65ac647a75736::t_4168dfcc1e08ed 10,15-25,45,47,80-82,125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "f3933e8d02c939c9146a151f69ad54dddd067bb8",
+  "prompts": {},
+  "sessions": {
+    "s_e65ac647a75736": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27123-5bd6-7b73-a65f-d4eb87fcf96f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
