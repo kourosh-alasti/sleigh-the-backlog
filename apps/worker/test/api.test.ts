@@ -61,7 +61,16 @@ test("authenticated API rejects invalid input, duplicates and stale versions, st
   assert.equal((await send()).status, 202);
   assert.equal((await send()).status, 409);
   assert.equal((await settled(worker, "api")).status, "in_transit");
-  assert.equal(worker.list()[0].status, "in_transit");
+  const [summary] = worker.list();
+  assert.equal(summary.status, "in_transit");
+  assert.equal(summary.phase.id, 6);
+  assert.equal(summary.driver, "Alex");
+  assert.equal(summary.origin, input.manifest.pickup?.address);
+  assert.equal(summary.destination, input.manifest.destination?.address);
+  assert.equal(summary.profitCents, 52200);
+  assert.equal(summary.completedTasks, 44);
+  assert.equal(summary.totalTasks, 55);
+  assert.deepEqual(summary.outstanding, []);
 });
 
 test("restart resumes pending steps and preserves the offer and approval waits", async (t) => {
@@ -90,6 +99,10 @@ test("restart resumes pending steps and preserves the offer and approval waits",
   const approval = await settled(worker, id);
   worker.close();
   worker = new Worker(file, team, 1);
+  const [summary] = worker.list();
+  assert.equal(summary.version, approval.version);
+  assert.equal(summary.phase.id, 5);
+  assert.equal(summary.outstanding[0].id, approval.exceptions.at(-1)?.id);
   worker.send(id, approval.version, {
     type: "decision",
     approved: true,
@@ -99,6 +112,7 @@ test("restart resumes pending steps and preserves the offer and approval waits",
   worker.close();
   worker = new Worker(file, team, 1);
   assert.equal((await settled(worker, id)).dispatch?.authorizedBy, "Alex");
+  assert.deepEqual(worker.list()[0].outstanding, []);
 });
 
 test("TMS imports, driver instructions and dispatch use the bridge, retries retain the operation key", async (t) => {

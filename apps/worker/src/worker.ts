@@ -33,7 +33,36 @@ function confirmDispatch(w: Workstream, appliedAt: number) {
   scheduleDispatch(w, Math.max(dispatch.at, Math.min(receivedAt, appliedAt)));
 }
 
+// Keep list snapshots compact even when Board history and manifests grow.
+function summarize(w: Workstream): Summary {
+  const phase =
+    w.phases.find((p) => p.status === w.status) ??
+    w.phases.find((p) => p.status === "running") ??
+    w.phases.find((p) => p.status !== "completed") ??
+    w.phases.at(-1)!;
+  const tasks = w.phases.flatMap((p) => p.tasks);
+  return {
+    shipmentId: w.shipmentId,
+    version: w.version,
+    updatedAt: w.updatedAt,
+    status: w.status,
+    customer: w.manifest.customer,
+    origin: w.manifest.pickup.address,
+    destination: w.manifest.destination.address,
+    driver: w.assignment?.name,
+    phase: { id: phase.id, name: phase.name },
+    completedTasks: tasks.filter((t) => t.status === "completed").length,
+    totalTasks: tasks.length,
+    profitCents: w.financials?.grossProfitCents,
+    marginPct: w.financials?.marginPct,
+    outstanding: w.exceptions
+      .filter((e) => e.status === "awaiting_approval" || e.status === "needs_input")
+      .map(({ id, reason, status, createdAt }) => ({ id, reason, status, createdAt })),
+  };
+}
+
 export class Worker {
+  private summaries = new Map<string, Summary>();
   private db: DatabaseSync;
   private team: Collaboration;
   private timers = new Map<string, NodeJS.Timeout>();
@@ -51,10 +80,10 @@ export class Worker {
       CREATE TABLE IF NOT EXISTS shipments(
       id TEXT PRIMARY KEY, data TEXT NOT NULL, updated INTEGER NOT NULL
     )`);
-    for (const row of this.db
-      .prepare("SELECT data FROM shipments WHERE json_extract(data,'$.w.status') = 'running'")
-      .all()) {
+    for (const row of this.db.prepare("SELECT data FROM shipments").iterate()) {
       const run: Run = JSON.parse(String(row.data));
+      this.summaries.set(run.w.shipmentId, summarize(run.w));
+      if (run.w.status !== "running") continue;
       if (run.step === "launch" && run.launchAttempted) {
         this.fail(
           run,
@@ -71,11 +100,7 @@ export class Worker {
     return this.read(id)?.w;
   }
   list(): Summary[] {
-    return this.db
-      .prepare(`SELECT id AS shipmentId, updated AS updatedAt,
-      json_extract(data,'$.w.version') AS version, json_extract(data,'$.w.status') AS status,
-      json_extract(data,'$.w.manifest.customer') AS customer FROM shipments ORDER BY updated DESC`)
-      .all() as unknown as Summary[];
+    return Array.from(this.summaries.values()).sort((a, b) => b.updatedAt - a.updatedAt);
   }
   async importShipment(id: string) {
     if (!this.tms) throw new Conflict("TMS is not configured");
@@ -90,6 +115,7 @@ export class Worker {
       .prepare("INSERT OR IGNORE INTO shipments VALUES(?,?,?)")
       .run(w.shipmentId, JSON.stringify(run), w.updatedAt);
     if (!changes) throw new Conflict("Duplicate shipment ID");
+    this.summaries.set(w.shipmentId, summarize(w));
     this.schedule(run);
     this.listeners.get("*")?.forEach((listener) => listener(w));
     return w;
@@ -119,6 +145,7 @@ export class Worker {
     this.db
       .prepare("UPDATE shipments SET data=?,updated=? WHERE id=?")
       .run(JSON.stringify(run), w.updatedAt, w.shipmentId);
+    this.summaries.set(w.shipmentId, summarize(w));
     this.schedule(run);
     this.listeners.get(w.shipmentId)?.forEach((listener) => listener(w));
     this.listeners.get("*")?.forEach((listener) => listener(w));
