@@ -1,0 +1,46 @@
+apps/tms/src/events.ts
+  s_a79e035dd7e200::t_534277047f8fea 108,131-138,140-141,143,182-187,208,212,243-244,247
+  s_a79e035dd7e200::t_f8791cd0b551c4 1,105-107,109,128
+apps/worker/test/api.test.ts
+  s_a79e035dd7e200::t_65d1e9c2188746 59-62,64,100,155-158,160,255-258,260,308-311,313,347-350,352,406-409,411,439,491,557-560,562,637-640,642,1086-1089,1091,1117
+apps/tms/src/views.ts
+  s_a79e035dd7e200::t_534277047f8fea 397,415-416,421-426,477
+  s_a79e035dd7e200::t_f8791cd0b551c4 14
+apps/web/demo.ts
+  s_a79e035dd7e200::t_534277047f8fea 80-83,85,90
+packages/workstreams/src/input.ts
+  s_a79e035dd7e200::t_534277047f8fea 97,122
+apps/tms/test/events.test.ts
+  s_a79e035dd7e200::t_131d0091acf14a 267-271,283-288
+  s_a79e035dd7e200::t_65d1e9c2188746 13-14,16,26-27,32,37,106
+  s_a79e035dd7e200::t_f8791cd0b551c4 253-266,272-282,289-291
+packages/workstreams/src/index.ts
+  s_a79e035dd7e200::t_f8791cd0b551c4 156-169
+  s_a79e035dd7e200::t_534277047f8fea 130,134
+apps/worker/src/workflow.ts
+  s_a79e035dd7e200::t_534277047f8fea 132-137,141-146,224,253,341
+apps/worker/test/workflow.test.ts
+  s_a79e035dd7e200::t_65d1e9c2188746 3-6,8,36,71-72,81,127,130,145,168,225,238,250,269,286,307,314,339,362,387,395,397,435,524,531,659,678,683
+apps/worker/src/worker.ts
+  s_a79e035dd7e200::t_f8791cd0b551c4 6-12,103-106
+apps/tms/src/bridge.ts
+  s_a79e035dd7e200::t_534277047f8fea 23-25,27
+apps/worker/src/demo.ts
+  s_a79e035dd7e200::t_534277047f8fea 24,29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a5ae31cdee5f2a1911965f315897f7da3c19ca7f",
+  "prompts": {},
+  "sessions": {
+    "s_a79e035dd7e200": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a271a3-776e-7ee2-8baa-3622b36dedcc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
