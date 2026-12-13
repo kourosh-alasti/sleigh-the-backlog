@@ -18,8 +18,8 @@ async function dispatchReceipt(response: Response) {
   return { appliedAt: receipt.appliedAt as number };
 }
 
-// Bridge for a TMS or a driver messaging gateway. A gateway must deduplicate
-// Idempotency-Key before making reservations, dispatching or sending messages.
+// Gateways must atomically deduplicate Idempotency-Key and reject older
+// shipment sequences at the point where they apply the update (see README).
 export function httpTms(origin: string, token: string, transport: typeof fetch = fetch): Tms {
   const url = new URL(origin);
   if (!url.pathname.endsWith("/")) url.pathname += "/";
@@ -55,6 +55,8 @@ export function httpTms(origin: string, token: string, transport: typeof fetch =
         redirect: "error",
         signal: AbortSignal.timeout(10000),
         body: JSON.stringify({
+          // The pending snapshot retains its original version across retries.
+          sequence: w.version,
           status: w.status,
           dispatching,
           plan: w.plan,
