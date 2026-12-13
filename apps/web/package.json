@@ -1,0 +1,22 @@
+{
+  "name": "@sleigh/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "dev": "node --watch --env-file-if-exists=../../.env --env-file-if-exists=../../.env.local src/app.ts",
+    "start": "node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.local dist/app.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@neon/auth": "0.8.2",
+    "@neon/realtime": "0.2.3",
+    "@neondatabase/serverless": "1.2.2",
+    "hono": "5.0.2",
+    "ws": "8.23.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5"
+  }
+}

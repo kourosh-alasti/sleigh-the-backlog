@@ -7,7 +7,12 @@
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "lint": "oxlint --no-error-on-unmatched-pattern --deny-warnings",
+    "start": "pnpm --filter @sleigh/web start",
     "typecheck": "turbo run typecheck"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.20",
+    "@neon/env": "^2.1.23"
   },
   "devDependencies": {
     "oxfmt": "0.82.0",

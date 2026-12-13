@@ -8,6 +8,14 @@
     },
     "dev": {
       "cache": false,
+      "passThroughEnv": [
+        "APP_ORIGIN",
+        "HOST",
+        "PORT",
+        "DATABASE_URL",
+        "NEON_AUTH_*",
+        "NEON_REALTIME_*"
+      ],
       "persistent": true
     },
     "typecheck": {
