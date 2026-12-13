@@ -1,0 +1,31 @@
+apps/worker/src/collaboration.ts
+  s_e65ac647a75736::t_a81760e03bd239 115-119,128,136
+  s_e65ac647a75736::t_8e0a64bbb3446e 129-131,142
+  s_e65ac647a75736::t_3260566d17fd71 132-134
+apps/worker/test/api.test.ts
+  s_e65ac647a75736::t_a81760e03bd239 600-626
+  s_e65ac647a75736::t_3260566d17fd71 467-468,504-511,513-514,533-536,543-554
+  s_e65ac647a75736::t_8e0a64bbb3446e 460,469-470,503,512
+apps/worker/src/exceptions.ts
+  s_e65ac647a75736::t_a81760e03bd239 3,96-97,104
+apps/worker/src/operations.ts
+  s_e65ac647a75736::t_a81760e03bd239 2,101-102,149-151
+apps/worker/src/workflow.ts
+  s_e65ac647a75736::t_a81760e03bd239 3,28,153,180,192,211,221,238-243,285,293,343-344,359,377,393,459,512,519,552,565
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "748faaa3303153f93e2630de8da905d8184e4414",
+  "prompts": {},
+  "sessions": {
+    "s_e65ac647a75736": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27123-5bd6-7b73-a65f-d4eb87fcf96f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
