@@ -1,3 +1,4 @@
+import { cancelExecution } from "./orchestration.ts";
 import { randomUUID } from "node:crypto";
 import { reservationFeasible, scheduleDispatch } from "./operations.ts";
 import { assess } from "./exceptions.ts";
@@ -177,7 +178,8 @@ export class Worker {
     clearTimeout(this.timers.get(id));
     this.timers.delete(id);
     if (run.w.status !== "running" || this.stopped) return;
-    const delay = (polling || run.step === "review") && !run.event ? 5000 : this.interval;
+    const delay =
+      (polling || (run.step === "review" && !run.inquiry)) && !run.event ? 5000 : this.interval;
     this.timers.set(
       id,
       setTimeout(() => void this.tick(id), delay),
@@ -207,6 +209,13 @@ export class Worker {
       }
       if (run.w.source === "tms" && !this.tms) throw new Error("Missing TMS integration");
       const next = run.pendingTms ?? structuredClone(run);
+      const state = run.inquiry?.orchestration;
+      if (!run.pendingTms && state?.jobs.some((job) => !job.session) && !state.launching) {
+        // Mark the pre-transition snapshot only. An interrupted session creation
+        // has no safe automatic retry, so recovery falls back to manual review.
+        state.launching = true;
+        this.db.prepare("UPDATE shipments SET data=? WHERE id=?").run(JSON.stringify(run), id);
+      }
       if (!run.pendingTms) await advance(next, this.team);
       if (this.stopped) return;
       // A Factory call or a pending TMS write can outlive the pickup window.
@@ -216,6 +225,7 @@ export class Worker {
         (next.step === "offer" || next.inquiry?.kind === "planning") &&
         !reservationFeasible(next.w)
       ) {
+        cancelExecution(run, "Pickup window expired");
         delete run.inquiry;
         delete run.w.plan;
         delete run.preferred;
@@ -227,7 +237,9 @@ export class Worker {
         return;
       }
       if (
-        run.inquiry ? next.inquiry : run.step === "review" && !run.event && next.step === "review"
+        run.inquiry
+          ? next.inquiry && state?.revision === next.inquiry.orchestration?.revision
+          : run.step === "review" && !run.event && next.step === "review"
       )
         this.schedule(run, true);
       else {
@@ -260,6 +272,7 @@ export class Worker {
             const available = new Map(fresh.manifest.items.map((i) => [i.sku, i.available]));
             for (const item of run.w.manifest.items) item.available = available.get(item.sku) ?? 0;
             delete run.pendingTms;
+            cancelExecution(run, "Stock changed");
             delete run.inquiry;
             delete run.w.plan;
             delete run.preferred;
