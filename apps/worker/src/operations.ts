@@ -240,3 +240,17 @@ export function dispatchChecks(w: Workstream, now: number) {
   const validUntil = latestPickup - travel(d.distanceMiles, m.averageMph) * minute;
   return { checks, dutyEndsAt, validUntil };
 }
+
+// The gateway's original timestamp remains available for audit. Only the
+// schedule uses the normalized or operator-verified time, never a new duty budget.
+export function scheduleDispatch(w: Workstream, start: number) {
+  const { pickupAt, eta } = schedule(
+    w.manifest,
+    w.assignment!.distanceMiles,
+    w.delayMinutes,
+    start,
+  );
+  w.dispatch!.scheduleStartAt = start;
+  Object.assign(w.plan!, { pickupAt, eta });
+  w.phases[5].startedAt = start;
+}

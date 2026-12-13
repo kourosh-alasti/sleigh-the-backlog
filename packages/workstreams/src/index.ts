@@ -110,6 +110,9 @@ export interface Workstream extends Shipment {
   dispatch?: {
     at: number;
     appliedAt?: number;
+    receivedAt?: number;
+    scheduleStartAt?: number;
+    reconciliation?: Extract<Action, { type: "reconcile_dispatch" }>;
     authorizedBy: string;
     dutyEndsAt: number;
     validUntil: number;

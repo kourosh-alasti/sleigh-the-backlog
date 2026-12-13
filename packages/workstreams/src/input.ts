@@ -115,6 +115,12 @@ export const eventSchema = z.discriminatedUnion("type", [
     detentionCents: cents.default(0),
     additionalCents: cents.default(0),
   }),
+  z.strictObject({
+    type: z.literal("reconcile_dispatch"),
+    appliedAt: z.int().nonnegative(),
+    by: text,
+    note: text,
+  }),
   z.strictObject({ type: z.literal("retry"), factorySessionId: id.optional() }),
 ]);
 export const commandSchema = z.strictObject({ version: z.int().positive(), event: eventSchema });

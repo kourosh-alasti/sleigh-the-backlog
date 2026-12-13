@@ -1,10 +1,37 @@
 import { randomUUID } from "node:crypto";
-import { schedule } from "./operations.ts";
+import { scheduleDispatch } from "./operations.ts";
+import { assess } from "./exceptions.ts";
 import type { Tms } from "./tms.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { Action, Shipment, Summary, Workstream } from "@sleigh/workstreams";
 import { Collaboration } from "./collaboration.ts";
 import { accept, advance, Conflict, createRun, type Run } from "./workflow.ts";
+
+const clockToleranceMs = 5_000;
+
+function confirmDispatch(w: Workstream, appliedAt: number) {
+  const dispatch = w.dispatch!;
+  const receivedAt = Date.now();
+  dispatch.appliedAt = appliedAt;
+  dispatch.receivedAt = receivedAt;
+  if (
+    appliedAt < dispatch.at - clockToleranceMs ||
+    appliedAt > receivedAt + clockToleranceMs ||
+    receivedAt < dispatch.at ||
+    appliedAt > dispatch.validUntil
+  ) {
+    // The dispatch is confirmed. Do not retry it, even if its time needs review.
+    const issue = assess(
+      w,
+      6,
+      { type: "correction" },
+      "Verify TMS dispatch time against the original authorization and deadline",
+    );
+    issue.alternatives = ["Reconcile dispatch time", "Record proof of delivery"];
+    return;
+  }
+  scheduleDispatch(w, Math.max(dispatch.at, Math.min(receivedAt, appliedAt)));
+}
 
 export class Worker {
   private db: DatabaseSync;
@@ -154,24 +181,8 @@ export class Worker {
           if (this.stopped) return;
           if (dispatching) {
             if (outcome === "expired") return this.expireDispatch(run);
-            const dispatch = next.w.dispatch!;
-            if (
-              !outcome ||
-              outcome.appliedAt < dispatch.at ||
-              outcome.appliedAt > Math.min(Date.now(), dispatch.validUntil)
-            )
-              throw new Error("Invalid TMS application time");
-            // Recalculate only the committed plan. Keep the original duty deadline
-            // and use the gateway's first application, never the acknowledgement time.
-            const { pickupAt, eta } = schedule(
-              next.w.manifest,
-              next.w.assignment!.distanceMiles,
-              next.w.delayMinutes,
-              outcome.appliedAt,
-            );
-            dispatch.appliedAt = outcome.appliedAt;
-            Object.assign(next.w.plan!, { pickupAt, eta });
-            next.w.phases[5].startedAt = outcome.appliedAt;
+            if (!outcome) throw new Error("Missing TMS dispatch receipt");
+            confirmDispatch(next.w, outcome.appliedAt);
           }
           next.w.version = run.w.version;
           next.w.activity.push({

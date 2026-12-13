@@ -2,7 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { Action, Exception, Phase, PhaseId, Shipment, Workstream } from "@sleigh/workstreams";
 import { Collaboration, planningPrompt, reviewPrompt } from "./collaboration.ts";
 import { applyDisruption, assess, notify } from "./exceptions.ts";
-import { intake, plan, eligible, analyze, dispatchChecks, schedule } from "./operations.ts";
+import {
+  intake,
+  plan,
+  eligible,
+  analyze,
+  dispatchChecks,
+  schedule,
+  scheduleDispatch,
+} from "./operations.ts";
 import { enter, finish, record, timeline } from "./timeline.ts";
 
 type Step =
@@ -49,11 +57,8 @@ export function createRun(shipment: Shipment, remote: boolean): Run {
 }
 
 export class Conflict extends Error {}
-function dutyForecast(w: Workstream) {
-  return w.exceptions.findLast(
-    (item) =>
-      item.phase === 6 && item.proposal.type === "disruption" && item.status === "needs_input",
-  );
+function transitHold(w: Workstream) {
+  return w.exceptions.findLast((item) => item.phase === 6 && item.status === "needs_input");
 }
 
 export function accept(run: Run, event: Action) {
@@ -74,6 +79,18 @@ export function accept(run: Run, event: Action) {
   if (w.status === "awaiting_approval") {
     if (event.type !== "decision" || w.exceptions.at(-1)?.id !== event.exceptionId)
       throw new Conflict("Decision required for current exception");
+  } else if (event.type === "reconcile_dispatch") {
+    const dispatch = w.dispatch;
+    if (
+      w.status !== "needs_input" ||
+      !dispatch ||
+      dispatch.receivedAt === undefined ||
+      dispatch.scheduleStartAt !== undefined ||
+      transitHold(w)?.proposal.type !== "correction" ||
+      event.appliedAt < dispatch.at ||
+      event.appliedAt > Math.min(dispatch.validUntil, dispatch.receivedAt)
+    )
+      throw new Conflict("Expected a verified time inside the original dispatch window");
   } else if (event.type === "disruption") {
     if (
       w.status === "needs_input" ||
@@ -87,7 +104,7 @@ export function accept(run: Run, event: Action) {
     if (w.status !== "awaiting_response" || event.driverId !== w.offer?.id)
       throw new Conflict("No matching offer");
   } else if (event.type === "deliver") {
-    const held = w.status === "needs_input" && dutyForecast(w);
+    const held = w.status === "needs_input" && transitHold(w);
     if (!w.dispatch || w.delivery || (w.status !== "in_transit" && !held))
       throw new Conflict("No active dispatch for delivery");
     const seen = new Set<string>();
@@ -104,6 +121,7 @@ export function accept(run: Run, event: Action) {
     }
   } else if (
     event.type !== "revise" ||
+    (w.dispatch?.receivedAt !== undefined && w.dispatch.scheduleStartAt === undefined) ||
     !["needs_input", "awaiting_response", "in_transit"].includes(w.status)
   ) {
     throw new Conflict("Event does not match current step");
@@ -300,11 +318,11 @@ function deliver(w: Workstream, event: Extract<Action, { type: "deliver" }>) {
     profitCents: invoiceCents - costCents,
     deliveredAt: Date.now(),
   };
-  // An observed delivery supersedes the unaccepted forecast, including its expense.
-  const forecast = dutyForecast(w);
-  if (forecast) {
-    forecast.status = "superseded";
-    forecast.resolvedAt = w.delivery.deliveredAt;
+  // Actual delivery supersedes an unresolved forecast or receipt time.
+  const hold = transitHold(w);
+  if (hold) {
+    hold.status = "superseded";
+    hold.resolvedAt = w.delivery.deliveredAt;
   }
   record(w, 6, 0, "Delivery reported");
   finish(w, 6, "activity");
@@ -411,6 +429,24 @@ async function handle(run: Run, team: Collaboration, event: Action) {
   switch (event.type) {
     case "driver":
       return respond(run, team, event);
+    case "reconcile_dispatch": {
+      const issue = transitHold(w)!;
+      issue.status = "resolved";
+      issue.resolvedAt = Date.now();
+      w.dispatch!.reconciliation = event;
+      scheduleDispatch(w, event.appliedAt);
+      w.phases[5].status = "running";
+      w.status = "in_transit";
+      w.activity.push({
+        at: issue.resolvedAt,
+        phase: 6,
+        agent: "coordinator",
+        tool: "tms.reconcileDispatch",
+        result: JSON.stringify(event),
+      });
+      await notify(w, team, issue);
+      return;
+    }
     case "deliver":
       deliver(w, event);
       run.step = "close";

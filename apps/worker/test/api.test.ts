@@ -333,3 +333,121 @@ for (const lostAck of [false, true]) {
     },
   );
 }
+
+async function dispatchWithSkew(
+  t: import("node:test").TestContext,
+  skewMs: number,
+  replay = false,
+) {
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const id = "clock";
+  const input = example(id);
+  let dispatches = 0;
+  let lookups = 0;
+  const receipt = () => Response.json({ applied: true, appliedAt: start + skewMs });
+  const tms = httpTms("https://example.invalid/", "token", async (url, init) => {
+    const request = new Request(url, init);
+    if (request.url.endsWith("/clock")) return Response.json(input);
+    if (request.method === "GET") {
+      lookups++;
+      return receipt();
+    }
+    if (!(await request.json()).dispatching) return new Response(null, { status: 204 });
+    dispatches++;
+    return replay ? new Response(null, { status: 503 }) : receipt();
+  });
+  const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")), 1, tms);
+  t.after(() => worker.close());
+  await worker.importShipment(id);
+  const offer = await settled(worker, id);
+  worker.send(id, offer.version, { type: "driver", driverId: "d1", accepted: true });
+  let result = await settled(worker, id);
+  if (replay) {
+    assert.equal(result.status, "failed");
+    now += 120 * 60000;
+    worker.send(id, result.version, { type: "retry" });
+    result = await settled(worker, id);
+  }
+  assert.equal(lookups, replay ? 1 : 0);
+  return { worker, result, start, id, dispatchCount: () => dispatches };
+}
+
+for (const replay of [false, true]) {
+  for (const offset of [-1, -5000, 5000]) {
+    test(`dispatch ${replay ? "receipt lookup" : "POST"} tolerates ${offset}ms gateway skew`, async (t) => {
+      const { result, start, worker, id, dispatchCount } = await dispatchWithSkew(
+        t,
+        offset,
+        replay,
+      );
+      assert.equal(result.status, "in_transit");
+      assert.equal(result.dispatch!.appliedAt, start + offset);
+      const basis = replay ? start + Math.max(offset, 0) : start;
+      assert.equal(result.dispatch!.scheduleStartAt, basis);
+      assert.equal(result.plan!.pickupAt, basis + 12 * 60000);
+      assert.equal(result.dispatch!.dutyEndsAt, start + 720 * 60000);
+      worker.send(id, result.version, {
+        type: "deliver",
+        proof: "POD",
+        received: [{ sku: "BOX", quantity: 120, damaged: 0 }],
+        detentionCents: 0,
+        additionalCents: 0,
+      });
+      assert.equal((await settled(worker, id)).status, "closed");
+      assert.equal(dispatchCount(), 1);
+    });
+  }
+}
+
+test("a confirmed dispatch with excessive skew needs audited reconciliation, never a second dispatch", async (t) => {
+  const { result, start, worker, id, dispatchCount } = await dispatchWithSkew(t, -5001);
+  assert.equal(result.status, "needs_input");
+  assert.equal(result.dispatch!.appliedAt, start - 5001);
+  assert.throws(() => worker.send(id, result.version, { type: "retry" }));
+  const correction = {
+    type: "reconcile_dispatch" as const,
+    appliedAt: start,
+    by: "dispatcher",
+    note: "Verified with gateway logs",
+  };
+  assert.throws(() => worker.send(id, result.version, { ...correction, appliedAt: start - 1 }));
+  worker.send(id, result.version, correction);
+  const verified = await settled(worker, id);
+  assert.equal(verified.status, "in_transit");
+  assert.equal(verified.dispatch!.scheduleStartAt, start);
+  assert.equal(verified.dispatch!.appliedAt, start - 5001);
+  assert.deepEqual(verified.dispatch!.reconciliation, correction);
+  assert.equal(verified.exceptions.at(-1)?.status, "resolved");
+  assert.equal(dispatchCount(), 1);
+});
+
+test("a confirmed receipt past validUntil cannot extend the original deadline", async (t) => {
+  const { result, start, worker, id, dispatchCount } = await dispatchWithSkew(
+    t,
+    78 * 60000 + 1,
+    true,
+  );
+  assert.equal(result.status, "needs_input");
+  assert.equal(result.dispatch!.validUntil, start + 78 * 60000);
+  assert.throws(() =>
+    worker.send(id, result.version, {
+      type: "reconcile_dispatch",
+      appliedAt: result.dispatch!.appliedAt!,
+      by: "operator",
+      note: "Late",
+    }),
+  );
+  worker.send(id, result.version, {
+    type: "deliver",
+    proof: "signed",
+    received: [],
+    detentionCents: 0,
+    additionalCents: 0,
+  });
+  const closed = await settled(worker, id);
+  assert.equal(closed.status, "closed");
+  assert.equal(closed.exceptions.at(-1)?.status, "superseded");
+  assert.equal(dispatchCount(), 1);
+});
