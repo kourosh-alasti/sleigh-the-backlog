@@ -716,7 +716,9 @@ test("only a fresh confirmation can accept revised terms for the same driver", a
   assert.notEqual(w.offer!.offerId, old.offerId);
   assert.throws(() => accept(run, old), Conflict);
   assert.equal(w.status, "awaiting_response");
-  await drive(confirm(w));
+  const replacement = confirm(w);
+  await drive(replacement);
+  assert.equal(w.assignment!.offerId, replacement.offerId);
   assert.equal(w.assignment!.payCents, 55000);
   assert.equal(w.status, "in_transit");
 });

@@ -336,3 +336,59 @@ for (const type of ["driver.accepted", "driver.declined", "shipment.delivered"] 
     assert.equal(writes, 1);
   });
 }
+
+for (const outcome of ["commit", "recover", "supersede", "dispatch"]) {
+  test("replacement delay during acknowledgement gap: " + outcome, async (t) => {
+    const original = shipment(row.id)!.platform;
+    t.after(() => {
+      run("UPDATE shipments SET platform=? WHERE id=?", original, row.id);
+    });
+    const driver = replaced.offer!;
+    const published =
+      outcome === "dispatch"
+        ? { status: "in_transit", assignment: driver, dispatch: { id: "trip-b" } }
+        : { status: "awaiting_response", offer: driver };
+    const publish = (update: unknown) =>
+      run("UPDATE shipments SET platform=? WHERE id=?", JSON.stringify(update), row.id);
+    publish(published);
+    const data = applyToTms(shipment(row.id)!, "driver.delayed", {
+      driverId: driver.id,
+      delayMinutes: 120,
+    });
+    assert.equal(
+      data.dispatchId ?? data.offerId,
+      outcome === "dispatch" ? "trip-b" : driver.offerId,
+    );
+    const delay = { ...event("driver.delayed", data), id: "replacement-" + outcome };
+    let snapshot: unknown =
+      outcome === "dispatch"
+        ? { assignment: driver, status: "running" }
+        : { ...offered, status: "running" };
+    let sends = 0;
+    t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+      if (init.method === "GET") return Response.json(snapshot);
+      sends++;
+      const command = JSON.parse(String(init.body)).event;
+      assert.equal(command.sourceEventId, delay.id);
+      assert.equal(command.delayMinutes, 120);
+      snapshot = { status: "running", acceptedEventIds: [delay.id] };
+      throw new TypeError("Lost command response");
+    });
+    assert.equal((await deliver(delay)).status, "deferred");
+    if (outcome === "recover") {
+      snapshot = { ...offered, status: "failed" };
+      await retryDeferred();
+      assert.equal((await deliver(delay)).status, "deferred");
+    }
+    assert.equal(sends, 0);
+    snapshot =
+      outcome === "supersede"
+        ? { status: "awaiting_response", offer: { ...driver, offerId: "new" } }
+        : published;
+    publish(snapshot);
+    await retryDeferred();
+    await retryDeferred();
+    assert.equal((await deliver(delay)).status, outcome === "supersede" ? "rejected" : "accepted");
+    assert.equal(sends, outcome === "supersede" ? 0 : 1);
+  });
+}

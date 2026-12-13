@@ -110,6 +110,20 @@ export function eventDriver(s: ShipmentRow) {
   return update?.offer?.id ?? update?.assignment?.id ?? s.driver_id;
 }
 
+export function matchesDelay(
+  data: TmsEvent["data"],
+  snapshot: Pick<Workstream, "offer" | "assignment" | "dispatch" | "delivery">,
+) {
+  const driver = snapshot.offer ?? snapshot.assignment;
+  return (
+    !!driver &&
+    !snapshot.delivery &&
+    data.driverId === driver.id &&
+    (data.offerId === undefined || data.offerId === driver.offerId) &&
+    (data.dispatchId === undefined || data.dispatchId === snapshot.dispatch?.id)
+  );
+}
+
 function quoteValue(value: unknown) {
   if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value.trim())))
     return;
@@ -141,7 +155,15 @@ export function applyToTms(
     }
     case "driver.delayed": {
       const driverId = eventDriver(s);
-      if (!driverId || (input.driverId !== undefined && input.driverId !== driverId))
+      const offerId = update?.offer?.offerId ?? update?.assignment?.offerId;
+      const dispatchId = update?.dispatch?.id;
+      if (
+        !driverId ||
+        update?.delivery ||
+        (input.driverId !== undefined && input.driverId !== driverId) ||
+        (input.offerId !== undefined && input.offerId !== (offerId ?? "")) ||
+        (input.dispatchId !== undefined && input.dispatchId !== (dispatchId ?? ""))
+      )
         throw new Error("Missing or stale driver for delay");
       const driver = get<{ name: string }>("SELECT name FROM drivers WHERE id = ?", driverId);
       const dollars = quoteValue(input.expediteDollars);
@@ -151,6 +173,7 @@ export function applyToTms(
       return {
         delayMinutes,
         driverId,
+        ...(dispatchId ? { dispatchId } : offerId ? { offerId } : {}),
         ...(dollars !== undefined &&
         dollars <= 1000000 &&
         minutes !== undefined &&
@@ -215,8 +238,7 @@ export function toCommand(event: TmsEvent, w: Workstream): ShipmentEvent {
         accepted: event.type === "driver.accepted",
       };
     case "driver.delayed": {
-      if (!data.driverId || data.driverId !== (w.offer ?? w.assignment)?.id)
-        throw new Error("Missing or stale driver for delay");
+      if (!matchesDelay(data, w)) throw new Error("Missing or stale driver for delay");
       const expenseCents = quoteValue(data.expediteCents);
       const delayMinutes = quoteValue(data.expediteMinutes);
       return {
