@@ -1,0 +1,29 @@
+apps/worker/src/droid-tools.ts
+  s_a79e035dd7e200::t_ae57a25e0e5661 57-58
+  s_a79e035dd7e200::t_28f3250deba9ed 59
+apps/worker/src/orchestration.ts
+  s_a79e035dd7e200::t_28f3250deba9ed 6-7,259-264,266-268,271-272,302,330,354,359-361,368-369,385-388,393-394,396-397
+  s_a79e035dd7e200::t_ae57a25e0e5661 265,269-270,273-274,299,340,345,349,352-353,367,376,378,395
+apps/worker/src/exceptions.ts
+  s_a79e035dd7e200::t_ae57a25e0e5661 75
+apps/worker/test/orchestration.test.ts
+  s_a79e035dd7e200::t_28f3250deba9ed 162-225
+apps/worker/test/droid-tools.test.ts
+  s_a79e035dd7e200::t_28f3250deba9ed 244-287
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "03dd0ac6170794fad44d7b48549862cb7503d3b3",
+  "prompts": {},
+  "sessions": {
+    "s_a79e035dd7e200": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a271a3-776e-7ee2-8baa-3622b36dedcc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
