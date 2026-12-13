@@ -1,0 +1,39 @@
+apps/tms/test/board.test.ts
+  s_7dc316dee29e08::t_c3578d04038fe7 1-6,8-23,26-28,33-35,47
+  s_7dc316dee29e08::t_8f3e14033b231e 7,24-25,29-32,36-46
+README.md
+  s_7dc316dee29e08::t_8f3e14033b231e 17-18
+apps/tms/tsconfig.test.json
+  s_7dc316dee29e08::t_c3578d04038fe7 1-5
+apps/web/src/operations/main.tsx
+  s_7dc316dee29e08::t_8f3e14033b231e 127-138
+apps/tms/package.json
+  s_7dc316dee29e08::t_c3578d04038fe7 9-10
+apps/tms/src/events.ts
+  s_7dc316dee29e08::t_8f3e14033b231e 59,67-82
+apps/web/src/operations/review.tsx
+  s_7dc316dee29e08::t_8f3e14033b231e 114,166-171,174-185
+package.json
+  s_7dc316dee29e08::t_c3578d04038fe7 12
+apps/web/test/operations.test.ts
+  s_7dc316dee29e08::t_8f3e14033b231e 25,28-30,93-106,108-134
+  s_7dc316dee29e08::t_c3578d04038fe7 2-4,26,67,72
+apps/web/src/operations.ts
+  s_7dc316dee29e08::t_8f3e14033b231e 74-87,94-96,109-111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "64a0e993128aac598217b1e6e934b597d7f87715",
+  "prompts": {},
+  "sessions": {
+    "s_7dc316dee29e08": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2717a-9ae8-7383-82c9-6803f8a23337",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
