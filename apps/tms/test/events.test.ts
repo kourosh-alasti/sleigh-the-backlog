@@ -29,6 +29,7 @@ test("driver replies retain the displayed offer across Board delivery", () => {
     const reply = event(type, applyToTms(row, type, { driverId: "drv-chen" }));
     assert.deepEqual(toCommand(reply, offered), {
       type: "driver",
+      sourceEventId: reply.id,
       driverId: "drv-chen",
       accepted: type === "driver.accepted",
     });
@@ -89,4 +90,71 @@ test("a delay survives a long planning inquiry and concurrent Board redelivery",
   await Promise.all([retryDeferred(), deliver(delay)]);
   assert.equal((await deliver(delay)).status, "accepted");
   assert.equal(sends, 1);
+});
+
+for (const decision of ["keep", "replace"]) {
+  test(
+    "a deferred driver reply survives operator review and revalidates after " + decision,
+    async (t) => {
+      let stage = "investigating";
+      let accepted = 0;
+      const reply = {
+        ...event("driver.accepted", { driverId: "drv-chen" }),
+        id: "reply-" + decision,
+      };
+      t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+        if (init.method === "GET")
+          return Response.json({
+            ...(stage === "replace" ? replaced : offered),
+            version: 1,
+            status:
+              stage === "investigating"
+                ? "running"
+                : stage === "waiting"
+                  ? "awaiting_approval"
+                  : "awaiting_response",
+          });
+        if (stage === "investigating")
+          return Response.json({ error: "Factory investigation pending" }, { status: 409 });
+        if (stage === "waiting")
+          return Response.json(
+            { error: "Decision required for current exception" },
+            { status: 409 },
+          );
+        accepted++;
+        return Response.json({ status: "running" });
+      });
+      assert.equal((await deliver(reply)).status, "deferred");
+      stage = "waiting";
+      await retryDeferred();
+      assert.equal((await deliver(reply)).status, "deferred");
+      stage = decision;
+      await retryDeferred();
+      assert.equal((await deliver(reply)).status, decision === "keep" ? "accepted" : "rejected");
+      assert.equal(accepted, decision === "keep" ? 1 : 0);
+    },
+  );
+}
+
+test("a deferred revision with a lost acknowledgement recognizes the worker receipt", async (t) => {
+  let attempts = 0;
+  const revision = event("destination.changed", { destination: "San Diego" });
+  t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    if (init.method === "GET")
+      return Response.json({
+        ...offered,
+        version: attempts + 1,
+        acceptedEventIds: attempts === 2 ? [revision.id] : [],
+      });
+    assert.equal(JSON.parse(String(init.body)).event.sourceEventId, revision.id);
+    attempts++;
+    if (attempts === 1)
+      return Response.json({ error: "Factory investigation pending" }, { status: 409 });
+    throw new TypeError("Lost acknowledgement");
+  });
+  assert.equal((await deliver(revision)).status, "deferred");
+  await retryDeferred();
+  await retryDeferred();
+  assert.equal((await deliver(revision)).status, "accepted");
+  assert.equal(attempts, 2);
 });

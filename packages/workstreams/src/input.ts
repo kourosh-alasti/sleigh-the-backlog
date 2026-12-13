@@ -87,9 +87,14 @@ export const shipmentSchema = z.strictObject({
 });
 
 export const eventSchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("revise"), manifest: manifestSchema }),
+  z.strictObject({
+    type: z.literal("revise"),
+    sourceEventId: text.optional(),
+    manifest: manifestSchema,
+  }),
   z.strictObject({
     type: z.literal("driver"),
+    sourceEventId: text.optional(),
     driverId: id,
     accepted: z.boolean(),
     payCents: cents.optional(),
@@ -113,6 +118,7 @@ export const eventSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("deliver"),
+    sourceEventId: text.optional(),
     proof: text,
     received: z.array(z.strictObject({ sku: id, quantity, damaged: quantity })).max(100),
     actualCostCents: cents.optional(),

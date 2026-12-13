@@ -368,11 +368,13 @@ function deliver(w: Workstream, event: Extract<Action, { type: "deliver" }>) {
     profitCents: invoiceCents - costCents,
     deliveredAt: Date.now(),
   };
-  // Actual delivery supersedes an unresolved forecast or receipt time.
-  const hold = transitHold(w);
-  if (hold) {
-    hold.status = "superseded";
-    hold.resolvedAt = w.delivery.deliveredAt;
+  // Proof closes the original trip. A proposed revision of a held leg
+  // also becomes obsolete, even if Factory was still investigating it.
+  for (const issue of w.exceptions) {
+    if (issue.status === "needs_input" || issue.status === "awaiting_approval") {
+      issue.status = "superseded";
+      issue.resolvedAt = w.delivery.deliveredAt;
+    }
   }
   record(w, 6, 0, "Delivery reported");
   finish(w, 6, "activity");

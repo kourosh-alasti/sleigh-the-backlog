@@ -123,19 +123,22 @@ export class Worker {
   send(id: string, version: number, event: Action) {
     const run = this.read(id);
     if (!run) return;
-    // Replays after an ambiguous bridge acknowledgement must not add the delay twice.
+    const sourceId = "sourceEventId" in event ? event.sourceEventId : undefined;
+    // The receipt and command are saved in the same SQLite snapshot. A lost
+    // acknowledgement can replay after a different offer or a process restart.
     if (
-      event.type === "disruption" &&
-      event.sourceEventId &&
-      run.w.exceptions.some(
-        ({ proposal }) =>
-          proposal.type === "disruption" && proposal.sourceEventId === event.sourceEventId,
-      )
+      sourceId &&
+      (run.w.acceptedEventIds?.includes(sourceId) ||
+        // Older snapshots tracked only disruptions, on their proposals.
+        run.w.exceptions.some(
+          ({ proposal }) => proposal.type === "disruption" && proposal.sourceEventId === sourceId,
+        ))
     )
       return run.w;
     if (run.w.version !== version || this.busy.has(id))
       throw new Conflict("Shipment changed or busy. Refresh before retrying");
     accept(run, event);
+    if (sourceId) (run.w.acceptedEventIds ??= []).push(sourceId);
     this.commit(run);
     return run.w;
   }
@@ -238,6 +241,23 @@ export class Worker {
             recovering,
           });
           if (this.stopped) return;
+          if (outcome === "insufficient_stock") {
+            if (run.step !== "plan" || next.step !== "offer")
+              throw new Error("Unexpected reservation conflict");
+            // Refresh stock only. Unapproved route, rate and driver changes
+            // must still go through the revision flow.
+            const fresh = await this.tms!.load(id);
+            if (this.stopped) return;
+            const available = new Map(fresh.manifest.items.map((i) => [i.sku, i.available]));
+            for (const item of run.w.manifest.items) item.available = available.get(item.sku) ?? 0;
+            delete run.pendingTms;
+            delete run.inquiry;
+            delete run.w.plan;
+            delete run.preferred;
+            run.operationId = randomUUID();
+            this.commit(run);
+            return;
+          }
           const publishedStatus = next.w.status;
           if (dispatching) {
             if (outcome === "expired") return this.expireDispatch(run);

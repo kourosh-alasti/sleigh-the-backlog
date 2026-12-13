@@ -16,6 +16,8 @@ async function send(event: TmsEvent) {
     return "Workstream started (" + w.status + ")";
   }
   const w = await client.get(event.shipmentId);
+  if (w.acceptedEventIds?.includes(event.id)) return "Accepted (already received)";
+  if (w.status === "awaiting_approval") throw new Deferred("Waiting for an operator decision");
   // A delay reported during initial planning has no live offer to validate yet.
   if (event.type === "driver.delayed" && w.status === "running" && !w.offer && !w.assignment)
     throw new Deferred("Waiting for driver selection");
@@ -26,8 +28,10 @@ async function send(event: TmsEvent) {
     if (
       error instanceof WorkerError &&
       error.status === 409 &&
-      (/Factory investigation pending|changed or busy/.test(error.message) ||
-        (w.status === "running" && /Workstream unavailable/.test(error.message)))
+      (/Factory investigation pending|changed or busy|Decision required for current exception/.test(
+        error.message,
+      ) ||
+        w.status === "running")
     )
       throw new Deferred("Waiting for the worker to finish its current step");
     throw error;

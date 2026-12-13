@@ -919,3 +919,167 @@ test("replaying an acknowledged Board delay cannot add the incident twice", asyn
   assert.equal(replay.expenseCents, 500);
   assert.equal(replay.exceptions.length, 1);
 });
+
+test(
+  "two imports sharing stock cannot both reserve it during Factory planning",
+  { timeout: 5000 },
+  async (t) => {
+    process.env.TMS_DB = ":memory:";
+    const { gateway } = await import("../../tms/src/gateway.ts");
+    const { demoShipment, createShipment, shipment, closeDb } = await import("../../tms/src/db.ts");
+    const app = gateway("test");
+    const tms = httpTms("http://tms.invalid", "test", async (input, init) =>
+      app.fetch(new Request(input, init)),
+    );
+    const order = { ...demoShipment(), items: [{ sku: "ELEC-SPK-02", quantity: 500 }] };
+    const first = createShipment(order, "test");
+    const second = createShipment(order, "test");
+    let entered!: () => void;
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const team = new Collaboration(shipmentBoard("memory"), {
+      async start(w) {
+        return w.shipmentId;
+      },
+      async send() {},
+      async review(id) {
+        if (id === first) {
+          entered();
+          await resume;
+        }
+        return JSON.stringify({
+          findings: [{ specialist: "driver", finding: "Closest" }],
+          proposals: [{ id: "offer_0", reasoning: "Closest" }],
+          recommendedId: "offer_0",
+          reasoning: "Closest",
+        });
+      },
+    });
+    const worker = new Worker(":memory:", team, 1, tms);
+    t.after(() => {
+      release();
+      worker.close();
+      closeDb();
+    });
+    await worker.importShipment(first);
+    await waiting;
+    await worker.importShipment(second);
+    assert.equal((await settled(worker, second)).status, "awaiting_response");
+    release();
+    const held = await settled(worker, first);
+    assert.equal(held.status, "needs_input");
+    assert.equal(held.manifest.items[0].available, 400);
+    assert.match(held.exceptions.at(-1)!.reason, /Insufficient available stock/);
+    assert.equal(held.offer, undefined);
+    assert.equal(held.plan, undefined);
+    assert.equal(shipment(first)!.reserved, null);
+    assert.deepEqual(JSON.parse(shipment(second)!.reserved!), order.items);
+  },
+);
+
+test("a revision replay after restart preserves the new driver offer", async (t) => {
+  const id = "revision-replay";
+  const dir = mkdtempSync(join(tmpdir(), "sleigh-revision-"));
+  const file = join(dir, "worker.sqlite");
+  const team = new Collaboration(shipmentBoard("memory"));
+  let worker = new Worker(file, team, 1);
+  t.after(() => {
+    worker.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  worker.create(shipmentSchema.parse(example(id)));
+  const initial = await settled(worker, id);
+  const event = {
+    type: "revise",
+    sourceEventId: "evt-destination",
+    manifest: { ...initial.manifest, drivers: initial.manifest.drivers.slice(1) },
+  } as const;
+  const accepted = worker.send(id, initial.version, event)!;
+  assert.equal(worker.send(id, initial.version, event)?.version, accepted.version);
+  const updated = await settled(worker, id);
+  assert.equal(updated.offer?.id, "d2");
+  worker.close();
+  worker = new Worker(file, team, 1);
+  assert.deepEqual(worker.send(id, updated.version, event), updated);
+  assert.deepEqual(worker.send(id, initial.version, event), updated);
+});
+
+test("delivery during a held trip revision closes both exceptions and retains the original manifest", async (t) => {
+  const id = "deliver-held-revision";
+  const input = example(id);
+  const team = new Collaboration(shipmentBoard("memory"), {
+    async start() {
+      return id;
+    },
+    async send() {},
+    async review(_id, _key, investigation) {
+      if (!investigation) return "PASS verified";
+      return JSON.stringify({
+        findings: [{ specialist: "driver", finding: "Closest" }],
+        proposals: [{ id: "offer_0", reasoning: "Closest" }],
+        recommendedId: "offer_0",
+        reasoning: "Closest",
+      });
+    },
+  });
+  let last: Workstream | undefined;
+  const worker = new Worker(":memory:", team, 1, {
+    async load() {
+      return shipmentSchema.parse(input);
+    },
+    async publish(w, _key, { dispatching }) {
+      last = structuredClone(w);
+      if (dispatching) return { appliedAt: w.dispatch!.at };
+    },
+  });
+  t.after(() => worker.close());
+  await worker.importShipment(id);
+  const offer = await settled(worker, id);
+  worker.send(id, offer.version, { type: "driver", driverId: "d1", accepted: true });
+  const transit = await settled(worker, id, 10000);
+  assert.equal(transit.status, "in_transit");
+  worker.send(id, transit.version, {
+    type: "disruption",
+    delayMinutes: 600,
+    expenseCents: 0,
+    reason: "Duty exceeded",
+  });
+  const held = await settled(worker, id);
+  assert.equal(held.status, "needs_input");
+  const revision = { ...held.manifest, revenueCents: held.manifest.revenueCents + 1000 };
+  const pending = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Revision inquiry did not start")), 3000);
+    const stop = worker.subscribe(id, (w) => {
+      if (w.status === "running" && w.exceptions.at(-1)?.proposal.type === "revise") {
+        clearTimeout(timer);
+        stop();
+        resolve();
+      }
+    });
+  });
+  worker.send(id, held.version, { type: "revise", manifest: revision });
+  await pending;
+  worker.send(id, worker.get(id)!.version, {
+    type: "deliver",
+    proof: "POD",
+    received: [{ sku: "BOX", quantity: 120, damaged: 0 }],
+    detentionCents: 0,
+    additionalCents: 0,
+  });
+  const closed = await settled(worker, id);
+  assert.equal(closed.status, "closed");
+  assert.equal(closed.manifest.revenueCents, held.manifest.revenueCents);
+  assert.equal(closed.exceptions.length, 2);
+  for (const issue of closed.exceptions) {
+    assert.equal(issue.status, "superseded");
+    assert.equal(issue.resolvedAt, closed.delivery!.deliveredAt);
+  }
+  assert.deepEqual(worker.list()[0].outstanding, []);
+  assert.equal(last?.status, "closed");
+  assert.equal(last?.exceptions.at(-1)?.status, "superseded");
+});

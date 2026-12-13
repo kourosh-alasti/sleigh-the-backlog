@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { bearerAuth } from "hono/bearer-auth";
 import { bodyLimit } from "hono/body-limit";
 import type { Workstream } from "@sleigh/workstreams";
-import { addHistory, get, lines, run, shipment, transaction } from "./db.ts";
+import { addHistory, get, lines, reservedElsewhere, run, shipment, transaction } from "./db.ts";
 import type { Stock } from "./db.ts";
 import { shipmentInput } from "./manifest.ts";
 import { money } from "./format.ts";
@@ -22,6 +22,7 @@ export interface PlatformUpdate {
 }
 
 interface Receipt {
+  status: string;
   key: string;
   applied_at: number | null;
   expired: number;
@@ -53,6 +54,22 @@ function describe(update: PlatformUpdate) {
     parts.push(update.exception.reason);
   if (update.dispatching) parts.push("dispatch requested");
   return parts.join(" · ");
+}
+
+// Called inside BEGIN IMMEDIATE. A status update that carries an existing
+// reservation is not a new claim, even if inventory has since been adjusted.
+function canReserve(id: string, update: PlatformUpdate) {
+  const requested = update.plan?.reserved;
+  if (update.delivery || !requested || JSON.stringify(requested) === shipment(id)!.reserved)
+    return true;
+  const seen = new Set<string>();
+  for (const { sku, quantity } of requested) {
+    if (seen.has(sku) || !Number.isSafeInteger(quantity) || quantity < 1) return false;
+    seen.add(sku);
+    const stock = get<Stock>("SELECT * FROM inventory WHERE sku = ?", sku);
+    if (!stock || quantity > stock.on_hand - reservedElsewhere(sku, id)) return false;
+  }
+  return true;
 }
 
 // Applies one platform update to the shipment record. Runs inside a
@@ -123,12 +140,17 @@ export function gateway(token: string) {
     // stored receipt, and a late request with a new key cannot undo a newer update.
     const receipt = transaction(() => {
       const seen = get<Receipt>("SELECT * FROM gateway WHERE key = ?", key);
-      if (seen) return seen;
+      if (seen) return seen.status === "stock_conflict" ? ("stock_conflict" as const) : seen;
       const highest =
         get<{ highest: number }>("SELECT highest FROM gateway_sequence WHERE shipment_id = ?", id)
           ?.highest ?? 0;
       if (sequence <= highest) return "stale" as const;
       const now = Date.now();
+      if (!canReserve(id, update)) {
+        // Preserve the refusal for lost responses, even after a restock.
+        run("INSERT INTO gateway VALUES (?, ?, ?, 'stock_conflict', 0, NULL, 0)", key, id, now);
+        return "stock_conflict" as const;
+      }
       const expired = update.dispatching && now > (update.dispatch?.validUntil ?? 0);
       run(
         "INSERT INTO gateway VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -156,6 +178,7 @@ export function gateway(token: string) {
       }
       return { key, applied_at: expired ? null : now, expired: expired ? 1 : 0 };
     });
+    if (receipt === "stock_conflict") return c.json({ code: "insufficient_stock" }, 409);
     if (receipt === "stale") return c.json({ error: "A newer update was already applied" }, 409);
     if (receipt.expired) return c.json({ error: "Dispatch deadline passed" }, 410);
     return c.json({ applied: true, appliedAt: receipt.applied_at });
@@ -169,6 +192,7 @@ export function gateway(token: string) {
       c.req.param("id"),
     );
     if (!receipt) return c.json({ error: "Unknown key" }, 404);
+    if (receipt.status === "stock_conflict") return c.json({ code: "insufficient_stock" }, 409);
     if (receipt.expired) return c.json({ error: "Dispatch deadline passed" }, 410);
     return c.json({ applied: true, appliedAt: receipt.applied_at });
   });

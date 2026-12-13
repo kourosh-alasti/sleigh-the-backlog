@@ -100,6 +100,7 @@ export interface Activity {
   boardId?: string;
 }
 export interface Workstream extends Shipment {
+  acceptedEventIds?: string[];
   source: "snapshot" | "tms";
   version: number;
   createdAt: number;

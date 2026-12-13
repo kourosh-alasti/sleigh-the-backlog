@@ -193,7 +193,12 @@ export function toCommand(event: TmsEvent, w: Workstream): ShipmentEvent {
     case "driver.declined":
       if (!w.offer || data.driverId !== w.offer.id)
         throw new Error("Missing or stale driver reply");
-      return { type: "driver", driverId: w.offer.id, accepted: event.type === "driver.accepted" };
+      return {
+        type: "driver",
+        sourceEventId: event.id,
+        driverId: w.offer.id,
+        accepted: event.type === "driver.accepted",
+      };
     case "driver.delayed": {
       if (!data.driverId || data.driverId !== (w.offer ?? w.assignment)?.id)
         throw new Error("Missing or stale driver for delay");
@@ -217,11 +222,12 @@ export function toCommand(event: TmsEvent, w: Workstream): ShipmentEvent {
     case "destination.changed": {
       const s = shipment(event.shipmentId);
       if (!s) throw new Error("Unknown shipment");
-      return { type: "revise", manifest: shipmentInput(s).manifest };
+      return { type: "revise", sourceEventId: event.id, manifest: shipmentInput(s).manifest };
     }
     case "shipment.delivered":
       return {
         type: "deliver",
+        sourceEventId: event.id,
         proof: String(data.proof),
         received: w.manifest.items.map((item, index) => ({
           sku: item.sku,
