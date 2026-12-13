@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { Exception, PhaseId, Proposal, Workstream } from "@sleigh/workstreams";
+import type { Exception, PhaseId, Proposal, Resolution, Workstream } from "@sleigh/workstreams";
 import type { Collaboration, Operation } from "./collaboration.ts";
-import { estimate, schedule } from "./operations.ts";
+import { eligible, estimate, schedule } from "./operations.ts";
 
 function projection(w: Workstream, delayMinutes: number, now: number) {
   if (!w.plan) return;
@@ -31,6 +31,110 @@ function exceedsDuty(w: Workstream, eta?: number) {
   return eta + w.manifest.unloadingMinutes * 60_000 > deadline;
 }
 
+function disruptionRules(
+  w: Workstream,
+  delayMinutes: number,
+  expenseCents: number,
+  projectedEta?: number,
+) {
+  const rules = [];
+  const p = w.policy;
+  const needsDriver = exceedsDuty(w, projectedEta);
+  if (delayMinutes > p.maxDelayMinutes) rules.push("Delay above policy");
+  if (expenseCents > p.maxExpenseCents) rules.push("Additional expense above policy");
+  if (needsDriver) rules.push("Driver duty exceeded. Replan or reassign");
+  if (projectedEta !== undefined && projectedEta > Date.parse(w.manifest.destination.to!))
+    rules.push("Delivery window at risk");
+  const driver = w.assignment ?? w.offer;
+  if (driver && estimate(w, driver, w.expenseCents + expenseCents).marginPct < p.minimumMarginPct)
+    rules.push("Margin below policy");
+  return rules;
+}
+
+// A replacement avoids only a driver-specific incident. A route quote is
+// the complete incremental expense and residual delay for this incident.
+export function resolutions(w: Workstream, item: Exception, now: number): Resolution[] {
+  const driver = w.assignment ?? w.offer;
+  const event = item.proposal;
+  if (
+    !driver ||
+    !w.plan ||
+    !w.financials ||
+    (event.type !== "disruption" && event.type !== "dispatch")
+  )
+    return [];
+  const options: Resolution[] = [];
+  function current(id: string, label: string, delayMinutes: number, expenseCents: number) {
+    if (!w.dispatch && event.type === "disruption") {
+      const timing = schedule(
+        w.manifest,
+        driver!.distanceMiles,
+        w.delayMinutes + delayMinutes,
+        now,
+      );
+      if (!timing.feasible || timing.dutyMinutes > driver!.remainingMinutes) return;
+    }
+    const eta = Math.max(now, projection(w, delayMinutes, w.dispatch ? item.createdAt : now)!.eta);
+    if (exceedsDuty(w, eta)) return;
+    const f = estimate(w, driver!, w.expenseCents + expenseCents);
+    options.push({
+      id,
+      label,
+      delayMinutes,
+      expenseCents,
+      eta,
+      additionalCostCents: expenseCents,
+      marginPct: f.marginPct,
+      rules:
+        event.type === "dispatch"
+          ? item.rules
+          : disruptionRules(w, delayMinutes, expenseCents, eta),
+    });
+  }
+  current(
+    "keep",
+    event.type === "dispatch" ? "Dispatch as planned" : "Keep current driver",
+    item.delayMinutes,
+    item.expenseCents,
+  );
+  if (
+    event.type === "disruption" &&
+    event.expedited &&
+    event.expedited.delayMinutes < event.delayMinutes
+  )
+    current(
+      "expedite",
+      "Expedite alternative route",
+      event.expedited.delayMinutes,
+      event.expedited.expenseCents,
+    );
+  if (!w.dispatch && (event.type === "dispatch" || event.driverDelay)) {
+    for (const d of eligible(w, now)
+      .filter((d) => d.id !== driver.id)
+      .slice(0, 8)) {
+      const f = estimate(w, d);
+      const additionalCostCents = f.totalCostCents - w.financials.totalCostCents;
+      const rules = ["Requires driver confirmation"];
+      if (w.assignment && w.policy.approveReassignment) rules.push("Release confirmed assignment");
+      if (additionalCostCents > w.policy.maxExpenseCents)
+        rules.push("Additional expense above policy");
+      if (f.marginPct < w.policy.minimumMarginPct) rules.push("Margin below policy");
+      options.push({
+        id: "replace_" + w.manifest.drivers.indexOf(d),
+        label: "Offer to " + d.name,
+        replacementId: d.id,
+        delayMinutes: 0,
+        expenseCents: 0,
+        additionalCostCents,
+        eta: schedule(w.manifest, d.distanceMiles, w.delayMinutes, now).eta,
+        marginPct: f.marginPct,
+        rules,
+      });
+    }
+  }
+  return options;
+}
+
 export function assess(
   w: Workstream,
   phase: PhaseId,
@@ -45,16 +149,8 @@ export function assess(
   const projectedEta =
     proposal.type === "disruption" ? projection(w, delayMinutes, createdAt)?.eta : undefined;
   const needsDriver = exceedsDuty(w, projectedEta);
-  if (proposal.type === "disruption") {
-    if (delayMinutes > p.maxDelayMinutes) rules.push("Delay above policy");
-    if (expenseCents > p.maxExpenseCents) rules.push("Additional expense above policy");
-    if (needsDriver) rules.push("Driver duty exceeded. Replan or reassign");
-    if (projectedEta !== undefined && projectedEta > Date.parse(w.manifest.destination.to!))
-      rules.push("Delivery window at risk");
-    const driver = w.assignment ?? w.offer;
-    if (driver && estimate(w, driver, w.expenseCents + expenseCents).marginPct < p.minimumMarginPct)
-      rules.push("Margin below policy");
-  }
+  if (proposal.type === "disruption")
+    rules.push(...disruptionRules(w, delayMinutes, expenseCents, projectedEta));
   if (proposal.type === "revise") {
     if (proposal.manifest.revenueCents !== w.manifest.revenueCents && p.approveRateChange)
       rules.push("Customer rate change");
@@ -85,28 +181,42 @@ export function assess(
           ? ["Request corrected TMS data", "Replan with updated availability"]
           : ["Authorize proposal", "Reject and revise plan"],
   };
+  if (status === "awaiting_approval") {
+    const options = resolutions(w, item, createdAt);
+    if (options.length) item.resolutions = options;
+    else if (proposal.type === "disruption" && (w.assignment || w.offer)) {
+      item.status = "needs_input";
+      item.rules.push("No feasible resolution. Replan shipment");
+      item.alternatives = ["Replan with updated availability"];
+    }
+  }
   w.exceptions.push(item);
-  if (status !== "resolved") {
-    w.status = status;
-    w.phases[phase - 1].status = status;
+  if (item.status === "needs_input" || item.status === "awaiting_approval") {
+    w.status = item.status;
+    w.phases[phase - 1].status = item.status;
   } else item.resolvedAt = Date.now();
   return item;
 }
 
 export async function notify(operation: Operation, team: Collaboration, item: Exception) {
   const { w } = operation;
+  const selected = item.resolutions?.find((o) => o.id === item.decision?.resolutionId);
   const text = [
     item.reason,
     item.status,
-    ...item.rules,
-    `Change: ${item.expenseCents} cents, ${item.delayMinutes} min`,
-  ].join(" · ");
+    selected?.label,
+    ...(selected?.rules ?? item.rules),
+    `Change: ${selected?.additionalCostCents ?? item.expenseCents} cents, ${item.delayMinutes} min`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   await team.publish(operation, item.phase, "exceptions", text);
   await team.update(
     w,
     item.phase,
     JSON.stringify({
       exception: item.proposal.type,
+      selected: item.decision?.resolutionId,
       reason: item.phase === 6 && item.proposal.type === "correction" ? item.reason : undefined,
       status: item.status,
       delayMinutes: item.delayMinutes,

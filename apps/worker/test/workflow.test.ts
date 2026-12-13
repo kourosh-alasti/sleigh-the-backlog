@@ -23,6 +23,7 @@ function setup(
     type: "decision",
     exceptionId: w.exceptions.at(-1)!.id,
     approved,
+    resolutionId: approved ? w.exceptions.at(-1)?.resolutions?.[0]?.id : undefined,
     by: "operator",
   });
   return { run, w, drive, decision };
@@ -169,6 +170,8 @@ test("approval and rejection restore the interrupted wait without applying a rej
 test("Factory SDK opens one session, correlates review and routes HOLD to a human", async () => {
   const requests: Request[] = [];
   let key = "";
+  let investigation = "";
+  let planning = "";
   const factory = factoryClient("fake", "computer-1", async (input, init) => {
     const request = new Request(input, init);
     requests.push(request);
@@ -178,6 +181,9 @@ test("Factory SDK opens one session, correlates review and routes HOLD to a huma
     assert.match(request.url, /sessions\/session-1\/messages/);
     if (request.method === "POST") {
       const body = await request.json();
+      if (body.text.startsWith("Intake complete.")) planning = body.text.match(/\n([\w-]+) \{/)[1];
+      if (body.text.startsWith("Investigate this exception"))
+        investigation = body.text.match(/\n([\w-]+) \{/)[1];
       if (body.text.includes("Review this plan")) key = body.text.match(/"([\w-]+) PASS"/)[1];
       return Response.json({ messageId: "ack" });
     }
@@ -185,7 +191,21 @@ test("Factory SDK opens one session, correlates review and routes HOLD to a huma
       messages: [
         {
           role: "assistant",
-          content: [{ type: "text", text: "stale PASS\n" + key + " HOLD Check scheduling" }],
+          content: [
+            {
+              type: "text",
+              text:
+                planning +
+                " " +
+                JSON.stringify(planningReport) +
+                "\nstale PASS\n" +
+                key +
+                " HOLD Check scheduling\n" +
+                investigation +
+                " " +
+                JSON.stringify(report),
+            },
+          ],
         },
       ],
     });
@@ -197,6 +217,7 @@ test("Factory SDK opens one session, correlates review and routes HOLD to a huma
   await drive();
   await drive(confirm);
   assert.equal(w.factory?.review, "HOLD Check scheduling");
+  assert.deepEqual(w.exceptions.at(-1)?.investigation, report);
   assert.equal(w.status, "awaiting_approval");
   await drive(decision());
   assert.equal(w.status, "in_transit");
@@ -232,8 +253,8 @@ test("review timeouts and shipment-specific expense thresholds fail closed", asy
       return "session";
     },
     async send() {},
-    async review() {
-      return undefined;
+    async review(_session, _key, investigating) {
+      return investigating ? JSON.stringify(report) : undefined;
     },
   });
   const { w, run, drive, decision } = setup(input, team);
@@ -325,6 +346,7 @@ test("a pre-dispatch change retires the old Factory PASS and sends updated figur
       if (text.startsWith("Review this plan")) prompts.push(text);
     },
     async review(_session, key) {
+      if (!passKey) return JSON.stringify(planningReport);
       return key === passKey ? "PASS valid" : undefined;
     },
   });
@@ -419,3 +441,184 @@ for (const timeout of [false, true]) {
     },
   );
 }
+
+const report = {
+  findings: [{ specialist: "scheduling", finding: "The current driver can meet the window." }],
+  proposals: [{ id: "keep", reasoning: "Avoid another confirmation." }],
+  recommendedId: "keep",
+  reasoning: "Keeps the margin above policy.",
+};
+
+const delay = {
+  ...traffic,
+  driverDelay: true,
+  delayMinutes: 100,
+  expenseCents: 0,
+  expedited: { delayMinutes: 15, expenseCents: 14000 },
+};
+
+test("Factory investigates delay, posts to Board and the operator can select a different offer", async () => {
+  const prompts: string[] = [];
+  const team = new Collaboration(shipmentBoard("memory"), {
+    async start() {
+      return "s";
+    },
+    async send(_s, text) {
+      prompts.push(text);
+    },
+    async review(_s, _key, investigating) {
+      return investigating
+        ? JSON.stringify(prompts.at(-1)?.startsWith("Intake complete.") ? planningReport : report)
+        : "PASS verified";
+    },
+  });
+  const { run, w, drive } = setup(example(), team);
+  await drive();
+  await drive(delay);
+  const issue = w.exceptions.at(-1)!;
+  assert.equal(w.status, "awaiting_approval");
+  assert.equal(w.offer?.id, "d1");
+  assert.equal(w.delayMinutes, 0);
+  assert.deepEqual(
+    issue.resolutions!.map((o) => [o.id, o.additionalCostCents]),
+    [
+      ["keep", 0],
+      ["expedite", 14000],
+      ["replace_1", 6000],
+    ],
+  );
+  assert.ok(issue.resolutions![2].eta < issue.resolutions![0].eta);
+  assert.ok(prompts.at(-1)!.includes("replace_1"));
+  assert.ok(!prompts.at(-1)!.includes("Sam"));
+  assert.ok(
+    w.activity.some(
+      (a) =>
+        a.boardId && a.agent === "factory-scheduling" && a.result === report.findings[0].finding,
+    ),
+  );
+  assert.ok(
+    w.activity.some(
+      (a) => a.boardId && a.agent === "factory" && a.result.includes(report.reasoning),
+    ),
+  );
+  const approve = { type: "decision", approved: true, by: "ops", exceptionId: issue.id } as const;
+  assert.throws(() => accept(run, approve), Conflict);
+  assert.throws(() => accept(run, { ...approve, resolutionId: "other" }), Conflict);
+  assert.throws(() => accept(run, { ...approve, approved: false, resolutionId: "keep" }), Conflict);
+  await drive({ ...approve, resolutionId: "replace_1" });
+  assert.equal(w.status, "awaiting_response");
+  assert.equal(w.offer?.id, "d2");
+  assert.equal(w.assignment, undefined);
+  assert.equal(w.dispatch, undefined);
+  assert.equal(w.financials?.marginPct, issue.resolutions![2].marginPct);
+  assert.equal(w.expenseCents, 0);
+  await drive({ ...confirm, driverId: "d2" });
+  assert.equal(w.status, "in_transit");
+});
+
+test("a quoted expedite replaces the incident totals once without changing the dispatched driver", async () => {
+  const { w, drive } = setup();
+  await drive();
+  await drive(confirm);
+  await drive(delay);
+  const item = w.exceptions.at(-1)!;
+  assert.deepEqual(
+    item.resolutions?.map((o) => o.id),
+    ["keep", "expedite"],
+  );
+  await drive({
+    type: "decision",
+    approved: true,
+    by: "ops",
+    exceptionId: item.id,
+    resolutionId: "expedite",
+  });
+  assert.equal(w.delayMinutes, 15);
+  assert.equal(w.expenseCents, 14000);
+  assert.equal(w.plan?.eta, item.resolutions![1].eta);
+  assert.equal(w.financials?.marginPct, item.resolutions![1].marginPct);
+  assert.equal(w.assignment?.id, "d1");
+});
+
+for (const failure of ["timeout", "invented", "tampered"]) {
+  test("investigation leaves manual choices on " + failure, async () => {
+    const team = new Collaboration(shipmentBoard("memory"), {
+      async start() {
+        return "s";
+      },
+      async send() {},
+      async review() {
+        return JSON.stringify(
+          failure === "invented"
+            ? { ...report, recommendedId: "ghost" }
+            : { ...report, expenseCents: 0 },
+        );
+      },
+    });
+    const { w, run, drive } = setup(example(), team);
+    await drive();
+    accept(run, delay);
+    await advance(run, team);
+    assert.throws(() => accept(run, delay), Conflict);
+    if (failure === "timeout") run.inquiry!.deadline = Date.now() - 1;
+    await drive();
+    const issue = w.exceptions.at(-1)!;
+    assert.ok(issue.investigationError);
+    assert.equal(issue.investigation, undefined);
+    assert.equal(w.status, "awaiting_approval");
+    assert.equal(w.delayMinutes, 0);
+    assert.equal(issue.resolutions?.length, 3);
+  });
+}
+
+const planningReport = {
+  ...report,
+  proposals: [{ id: "offer_0", reasoning: "Shortest approach" }],
+  recommendedId: "offer_0",
+};
+test("Factory can propose a different qualified first offer with Board evidence", async () => {
+  const team = new Collaboration(shipmentBoard("memory"), {
+    async start() {
+      return "s";
+    },
+    async send() {},
+    async review() {
+      return JSON.stringify({
+        ...report,
+        proposals: [{ id: "offer_1", reasoning: "More duty slack" }],
+        recommendedId: "offer_1",
+      });
+    },
+  });
+  const { w, drive } = setup(example(), team);
+  await drive();
+  assert.equal(w.offer?.id, "d2");
+  assert.equal(w.financials?.driverCents, 70000);
+  assert.equal(w.assignment, undefined);
+  assert.ok(
+    w.activity.some(
+      (a) =>
+        a.phase === 2 && a.boardId && a.agent === "factory" && a.result.includes("Offer to Sam"),
+    ),
+  );
+});
+
+test("approval cannot issue a replacement after the pickup window expires", async (t) => {
+  const { w, drive } = setup();
+  await drive();
+  await drive(delay);
+  const item = w.exceptions.at(-1)!;
+  const expired = Date.parse(w.manifest.pickup.to!) + 1;
+  t.mock.method(Date, "now", () => expired);
+  await drive({
+    type: "decision",
+    approved: true,
+    by: "ops",
+    exceptionId: item.id,
+    resolutionId: "replace_1",
+  });
+  assert.equal(w.status, "needs_input");
+  assert.equal(w.offer?.id, "d1");
+  assert.equal(w.expenseCents, 0);
+  assert.equal(w.dispatch, undefined);
+});

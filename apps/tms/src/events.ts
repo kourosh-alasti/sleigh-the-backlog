@@ -33,6 +33,13 @@ export const eventTypes = {
     fields: [
       { name: "delayMinutes", label: "Delay (min)", kind: "number", value: 120 },
       { name: "expenseDollars", label: "Extra cost ($)", kind: "number", value: 0 },
+      {
+        name: "expediteDollars",
+        label: "Expedited total extra cost ($)",
+        kind: "number",
+        value: 140,
+      },
+      { name: "expediteMinutes", label: "Delay with expedite (min)", kind: "number", value: 35 },
       { name: "reason", label: "Reason", kind: "text", value: "Previous delivery running late" },
     ],
   },
@@ -114,6 +121,8 @@ export function applyToTms(
         );
       return {
         delayMinutes,
+        expediteCents: number(input.expediteDollars, 140) * 100,
+        expediteMinutes: number(input.expediteMinutes, 35),
         expenseCents: number(input.expenseDollars, 0) * 100,
         reason: text(input.reason, "Previous delivery running late"),
         driver: driver?.name ?? "",
@@ -164,6 +173,14 @@ export function toCommand(event: TmsEvent, w: Workstream): ShipmentEvent {
       return {
         type: "disruption",
         reason: String(data.reason),
+        driverDelay: true,
+        expedited:
+          data.expediteCents !== undefined && data.expediteMinutes !== undefined
+            ? {
+                expenseCents: Number(data.expediteCents),
+                delayMinutes: Number(data.expediteMinutes),
+              }
+            : undefined,
         delayMinutes: Number(data.delayMinutes),
         expenseCents: Number(data.expenseCents),
       };

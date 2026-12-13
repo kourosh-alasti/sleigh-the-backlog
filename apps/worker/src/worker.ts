@@ -150,12 +150,12 @@ export class Worker {
     this.listeners.get(w.shipmentId)?.forEach((listener) => listener(w));
     this.listeners.get("*")?.forEach((listener) => listener(w));
   }
-  private schedule(run: Run) {
+  private schedule(run: Run, polling = false) {
     const id = run.w.shipmentId;
     clearTimeout(this.timers.get(id));
     this.timers.delete(id);
     if (run.w.status !== "running" || this.stopped) return;
-    const delay = run.step === "review" && !run.event ? 5000 : this.interval;
+    const delay = (polling || run.step === "review") && !run.event ? 5000 : this.interval;
     this.timers.set(
       id,
       setTimeout(() => void this.tick(id), delay),
@@ -197,10 +197,14 @@ export class Worker {
         this.commit(run);
         return;
       }
-      if (run.step === "review" && !run.event && next.step === "review") this.schedule(run);
+      if (
+        run.inquiry ? next.inquiry : run.step === "review" && !run.event && next.step === "review"
+      )
+        this.schedule(run, true);
       else {
         if (
           next.w.source === "tms" &&
+          next.inquiry?.kind !== "exception" &&
           (next.w.status !== "running" || run.step === "plan" || run.event)
         ) {
           const recovering = !!run.pendingTms;

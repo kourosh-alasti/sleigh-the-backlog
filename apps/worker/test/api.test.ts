@@ -107,6 +107,7 @@ test("restart resumes pending steps and preserves the offer and approval waits",
     type: "decision",
     approved: true,
     by: "Alex",
+    resolutionId: "keep",
     exceptionId: approval.exceptions.at(-1)!.id,
   });
   worker.close();
@@ -484,7 +485,14 @@ test("dispatch timing hold reaches Board, Factory and TMS with durable status-on
       }
       messages.push(text);
     },
-    async review() {
+    async review(_session, _key, investigating) {
+      if (investigating)
+        return JSON.stringify({
+          findings: [{ specialist: "driver", finding: "Qualified" }],
+          proposals: [{ id: "offer_0", reasoning: "Closest" }],
+          recommendedId: "offer_0",
+          reasoning: "Nearest",
+        });
       return "PASS verified";
     },
   });
@@ -803,4 +811,81 @@ test("a timed-out reservation cannot overwrite a newer planning hold after resta
   assert.equal(gateway.plan, undefined);
   assert.equal(worker.get(id)!.status, "needs_input");
   assert.equal(worker.get(id)!.plan, undefined);
+});
+
+test("restart resumes the same Factory investigation and applies the recommended quote once", async (t) => {
+  const id = "resume-inquiry";
+  const dir = mkdtempSync(join(tmpdir(), "sleigh-resume-"));
+  const file = join(dir, "worker.sqlite");
+  let requests = 0;
+  let pending = true;
+  let issueId = "";
+  const team = new Collaboration(shipmentBoard("memory"), {
+    async start() {
+      return "session";
+    },
+    async send(_session, text) {
+      if (text.startsWith("Investigate this exception")) requests++;
+    },
+    async review(_session, key) {
+      const planning = !requests;
+      if (!planning) {
+        issueId = key;
+        if (pending) return;
+      }
+      const option = planning ? "offer_0" : "expedite";
+      return JSON.stringify({
+        findings: [{ specialist: "routing", finding: "Route available" }],
+        proposals: [{ id: option, reasoning: "Earlier arrival" }],
+        recommendedId: option,
+        reasoning: "Protect the appointment",
+      });
+    },
+  });
+  let worker = new Worker(file, team, 1);
+  t.after(() => {
+    worker.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  worker.create(shipmentSchema.parse(example(id)));
+  const offer = await settled(worker, id);
+  worker.send(id, offer.version, {
+    type: "disruption",
+    driverDelay: true,
+    reason: "Late",
+    delayMinutes: 100,
+    expenseCents: 0,
+    expedited: { delayMinutes: 15, expenseCents: 14000 },
+  });
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Missing investigation")), 3000);
+    const stop = worker.subscribe(id, (w) => {
+      if (w.exceptions.length) {
+        clearTimeout(timer);
+        stop();
+        resolve();
+      }
+    });
+  });
+  const issue = worker.get(id)!.exceptions.at(-1)!;
+  worker.close();
+  pending = false;
+  worker = new Worker(file, team, 1);
+  const result = await settled(worker, id);
+  assert.equal(requests, 1);
+  assert.equal(issueId, issue.id);
+  assert.equal(result.status, "awaiting_approval");
+  const decision = {
+    type: "decision",
+    by: "ops",
+    approved: true,
+    exceptionId: issue.id,
+    resolutionId: result.exceptions.at(-1)!.investigation!.recommendedId!,
+  } as const;
+  worker.send(id, result.version, decision);
+  const updated = await settled(worker, id);
+  assert.equal(updated.status, "awaiting_response");
+  assert.equal(updated.expenseCents, 14000);
+  assert.equal(updated.delayMinutes, 15);
+  assert.throws(() => worker.send(id, updated.version, decision));
 });

@@ -1,6 +1,14 @@
 export * from "./input.ts";
 import { shipmentSchema } from "./input.ts";
-import type { Action, Driver, Manifest, Shipment, ShipmentEvent, ShipmentInput } from "./input.ts";
+import type {
+  Action,
+  Investigation,
+  Driver,
+  Manifest,
+  Shipment,
+  ShipmentEvent,
+  ShipmentInput,
+} from "./input.ts";
 
 export type PhaseId = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 export interface Phase {
@@ -54,7 +62,21 @@ export type Proposal =
   | Extract<Action, { type: "disruption" | "revise" }>
   | { type: "dispatch" }
   | { type: "correction" };
+export interface Resolution {
+  id: string;
+  label: string;
+  replacementId?: string;
+  expenseCents: number;
+  delayMinutes: number;
+  additionalCostCents: number;
+  eta: number;
+  marginPct: number;
+  rules: string[];
+}
 export interface Exception {
+  resolutions?: Resolution[];
+  investigation?: Investigation;
+  investigationError?: string;
   id: string;
   phase: PhaseId;
   reason: string;

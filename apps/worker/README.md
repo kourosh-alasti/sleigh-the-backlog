@@ -44,13 +44,36 @@ Use JSON for POST requests. Accepted work returns HTTP 202 and the saved snapsho
 
 For a timeline, render `phases` in order, count completed tasks and subtract `startedAt` from `completedAt` or the current time. Timestamps are epoch milliseconds except for ISO appointment windows. Expand each phase with its tasks, agents, `dependsOn`, matching `activity` and `exceptions`. The phase's `artifact` names the corresponding snapshot field. Board posts include their message IDs. Display all external text as plain text.
 
+## Factory planning and exception resolution
+
+With Factory enabled, specialists compare up to ten eligible first offers. The worker rechecks the recommended driver before issuing the offer. An invalid or missing recommendation falls back to the worker’s eligibility order and requires human review before dispatch. The dispatch PASS/HOLD check still runs after driver acceptance.
+
+When planning fails or a proposal needs review, Factory receives the evidence and available choices. Its response must match the persisted request ID and contain specialist findings, proposed option IDs, a recommendation and reasoning. The worker validates the response and publishes findings and recommendations on Board under `factory-<specialist>` and `factory`. A malformed or late report leaves the operator with manual review. A hard hold still requires corrected input. Without Factory the worker exposes the same calculated choices with no remote recommendation.
+
+For a driver-specific delay, send the following event while an offer is pending. The simulator’s **driver.delayed** event also accepts a quote.
+
+```json
+{
+  "type": "disruption",
+  "driverDelay": true,
+  "reason": "Previous delivery running late",
+  "delayMinutes": 120,
+  "expenseCents": 0,
+  "expedited": { "delayMinutes": 35, "expenseCents": 14000 }
+}
+```
+
+The optional expedited quote gives the residual delay and total incremental cost for this incident. It replaces the original figures. Supply it only when the TMS can honor the route change. The worker records the selection in the TMS exception and updates the ETA and costs. The simulator models the timing and cost only.
+
+Open **Review exception** in the workstream to compare cost change, ETA, margin and policy flags. Approve the recommendation, select another option or reject. A replacement avoids the reported driver-specific delay and expense. The worker compares up to eight other eligible drivers, accounts for changes in pay and fuel, and requests fresh acceptance. In transit, reassignment requires a revised remaining-leg manifest. Routine disruptions within policy still apply automatically.
+
 ## Events and decisions
 
 [Input schemas](../../packages/workstreams/src/input.ts) define the complete contract. Money is integer US cents. Supply the customer, verified stop data, freight, route mileage, cost inputs, and driver availability from the TMS. The worker uses the supplied mileage and speed to compute travel time. Address verification, road distances, availability, remaining duty minutes and toll estimates come from upstream. Snapshot mode simulates reservations and driver messaging within each shipment. It does not coordinate shared fleet or stock across shipments.
 
 - `revise` supplies a full replacement manifest to fix a hold or replan while waiting for a driver or in transit. An in-transit revision describes the remaining trip from its new pickup. Supply revised base financials including any sunk cost. Prior disruption expenses carry over. Releasing an assignment or changing the rate requires approval by default.
 - `driver` names the offered `driverId` with `accepted` and optional negotiated `payCents`. Declines trigger another eligibility search and repricing. Exhaustion requests new data.
-- `decision` names the pending `exceptionId` with `approved`, `by` and optional `note`. Approval cannot bypass missing stock, documents, capacity, hours or infeasible appointments. Dispatch rechecks these after a wait.
+- `decision` names the pending `exceptionId` with `approved`, `by` and optional `note`. When approving, pass the selected `resolutionId` from the exception’s `resolutions`. It is required when multiple choices exist or the only choice changes the original proposal. Omit it on rejection. Approval cannot bypass missing stock, documents, capacity, hours or infeasible appointments. Dispatch rechecks these after a wait.
 - `disruption` supplies `reason`, `delayMinutes` and `expenseCents`. The default per-event limits are 30 minutes and $100. The worker also checks the delivery window and 20% minimum margin. If an in-transit delay exceeds the driver’s duty budget through unloading, submit a revised plan. Approval alone cannot release this hold. If delivery has already occurred, valid proof closes the active dispatch and supersedes the forecast without adding its delay or expense. Pending proposals leave the current plan unchanged. Set per-shipment overrides in `policy`.
 - `deliver` supplies a proof reference and `received` lines with SKU, quantity and damaged count. Missing SKUs count as shortages. Optional `actualCostCents` is the complete final cost including disruptions. It defaults to the updated estimate. Detention and additional charges increase the invoice. Settlement uses confirmed compensation. Reconciliation records discrepancies and amounts without issuing payments.
 - `retry` resumes a failed operation. For an ambiguous Factory launch, check Factory first and pass the existing `factorySessionId` to attach it. Retrying without that ID starts a new session.

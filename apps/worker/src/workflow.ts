@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Action, Exception, Phase, PhaseId, Shipment, Workstream } from "@sleigh/workstreams";
-import { Collaboration, planningPrompt, reviewPrompt, type Operation } from "./collaboration.ts";
-import { applyDisruption, assess, notify } from "./exceptions.ts";
+import { Collaboration, reviewPrompt, type Operation } from "./collaboration.ts";
+import { applyDisruption, assess, notify, resolutions } from "./exceptions.ts";
 import {
   intake,
   plan,
@@ -11,6 +11,7 @@ import {
   schedule,
   scheduleDispatch,
 } from "./operations.ts";
+import { investigate, investigatePlans, collectInvestigation } from "./investigation.ts";
 import { enter, finish, record, timeline } from "./timeline.ts";
 
 type Step =
@@ -27,6 +28,11 @@ type Step =
   | "idle";
 export interface Run extends Operation {
   pendingTms?: Run;
+  inquiry?: { key: string; deadline: number } & (
+    | { kind: "exception" }
+    | { kind: "planning"; options: { id: string; driverId: string; label: string }[] }
+  );
+  preferred?: string;
   step: Step;
   event?: Action;
   resume?: { status: Workstream["status"]; phaseStatus: Phase["status"] };
@@ -73,11 +79,24 @@ export function accept(run: Run, event: Action) {
     w.status = "running";
     return;
   }
-  if (w.status === "closed" || w.status === "failed" || run.event || run.pendingTms)
+  if (w.status === "closed" || w.status === "failed" || run.event || run.pendingTms || run.inquiry)
     throw new Conflict("Workstream unavailable");
   if (w.status === "awaiting_approval") {
     if (event.type !== "decision" || w.exceptions.at(-1)?.id !== event.exceptionId)
       throw new Conflict("Decision required for current exception");
+    const options = w.exceptions.at(-1)!.resolutions;
+    if (
+      event.resolutionId !== undefined &&
+      (!event.approved || !options?.some((o) => o.id === event.resolutionId))
+    )
+      throw new Conflict("Invalid resolution for this exception");
+    if (
+      event.approved &&
+      options &&
+      (options.length > 1 || options[0].id !== "keep") &&
+      !event.resolutionId
+    )
+      throw new Conflict("Select a resolution");
   } else if (event.type === "reconcile_dispatch") {
     const dispatch = w.dispatch;
     if (
@@ -152,13 +171,14 @@ async function hold(run: Run, team: Collaboration, id: PhaseId, errors: string[]
   const item = assess(run.w, id, { type: "correction" }, errors.join(". "));
   await notify(run, team, item);
   run.step = "idle";
+  await investigate(run, team, item);
 }
 
-async function offer(run: Run, team: Collaboration) {
+async function offer(run: Run, team: Collaboration, preferred?: string) {
   const { w } = run;
   const now = Date.now();
   const candidates = eligible(w, now);
-  const [driver] = candidates;
+  const driver = preferred ? candidates.find((d) => d.id === preferred) : candidates[0];
   w.plan!.candidates = candidates.map((d) => d.id);
   if (!driver) {
     record(
@@ -284,6 +304,7 @@ async function dispatch(run: Run, team: Collaboration) {
     const item = assess(w, 5, { type: "dispatch" }, "Dispatch outside policy", rules);
     await notify(run, team, item);
     run.step = "idle";
+    await investigate(run, team, item);
     return;
   }
   if (!checks[5]) record(w, 5, 5, "Margin exception approved by " + run.authorization);
@@ -375,7 +396,8 @@ async function resolve(run: Run, team: Collaboration, item: Exception) {
   const proposal = item.proposal;
   if (proposal.type === "disruption" && item.status === "resolved") applyDisruption(w, item);
   await notify(run, team, item);
-  if (item.status === "awaiting_approval" || item.status === "needs_input") return;
+  if (item.status === "awaiting_approval" || item.status === "needs_input")
+    return investigate(run, team, item);
   if (proposal.type === "dispatch") {
     if (w.factory) w.factory.requiresApproval = false;
     if (item.status === "rejected")
@@ -477,6 +499,36 @@ async function handle(run: Run, team: Collaboration, event: Action) {
       );
     case "decision": {
       const item = w.exceptions.at(-1)!;
+      if (event.approved && item.resolutions) {
+        const id = event.resolutionId ?? item.resolutions[0].id;
+        const choice = resolutions(w, item, Date.now()).find((o) => o.id === id);
+        if (!choice) {
+          item.status = "needs_input";
+          item.rules.push("Resolution no longer feasible. Replan shipment");
+          w.status = w.phases[item.phase - 1].status = "needs_input";
+          run.step = "idle";
+          return notify(run, team, item);
+        }
+        event.resolutionId = id;
+        item.delayMinutes = choice.delayMinutes;
+        item.expenseCents = choice.expenseCents;
+        item.projectedEta = choice.eta;
+        if (choice.replacementId) {
+          item.decision = event;
+          item.status = "resolved";
+          item.resolvedAt = Date.now();
+          await notify(run, team, item);
+          w.declined.push((w.assignment ?? w.offer)!.id);
+          delete w.assignment;
+          delete w.offer;
+          delete w.financials;
+          delete run.authorization;
+          w.phases.splice(2, 3, ...timeline().slice(2, 5));
+          enter(w, 3);
+          enter(w, 4);
+          return offer(run, team, choice.replacementId);
+        }
+      }
       item.decision = event;
       item.status = event.approved ? "resolved" : "rejected";
       item.resolvedAt = Date.now();
@@ -488,6 +540,7 @@ async function handle(run: Run, team: Collaboration, event: Action) {
 // One durable transition at a time. An uncommitted transition can be replayed.
 export async function advance(run: Run, team: Collaboration) {
   const { w } = run;
+  if (run.inquiry) return collectInvestigation(run, team);
   if (run.event) {
     await handle(run, team, run.event);
     delete run.event;
@@ -518,15 +571,18 @@ export async function advance(run: Run, team: Collaboration) {
     case "plan": {
       const issues = await plan(run, team);
       if (issues.length) return hold(run, team, 2, issues);
-      if (w.factory) await team.update(w, 2, planningPrompt(w));
+      if (w.factory && w.plan!.candidates.length) await investigatePlans(run, team);
       finish(w, 2, "plan");
       enter(w, 3);
       enter(w, 4);
       run.step = "offer";
       return;
     }
-    case "offer":
-      return offer(run, team);
+    case "offer": {
+      const preferred = run.preferred;
+      delete run.preferred;
+      return offer(run, team, preferred);
+    }
     case "review": {
       const factory = w.factory!;
       const deadline = factory.requestedAt! + reviewTimeout;
@@ -537,6 +593,7 @@ export async function advance(run: Run, team: Collaboration) {
       const timely = Date.now() < deadline;
       if (!report && timely) return;
       factory.review = timely && report ? report : "HOLD Review timed out";
+      await team.publish(run, 5, timely ? "factory" : "coordinator", factory.review);
       if (factory.review.startsWith("HOLD")) factory.requiresApproval = true;
       w.activity.push({
         at: Date.now(),

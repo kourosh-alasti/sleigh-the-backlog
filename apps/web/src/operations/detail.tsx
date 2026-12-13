@@ -285,6 +285,16 @@ function Context({ w, review }: { w: Workstream; review?: () => void }) {
           {issue?.rules.map((rule) => (
             <small key={rule}>{rule}</small>
           ))}
+          {issue?.investigation && (
+            <p>
+              <strong>
+                {issue.resolutions?.find((o) => o.id === issue.investigation?.recommendedId)
+                  ?.label ?? "Factory assessment"}
+              </strong>{" "}
+              · {issue.investigation.reasoning}
+            </p>
+          )}
+          {issue?.investigationError && <p>{issue.investigationError}</p>}
           {canAct && (pending(w) || w.status === "failed") && (
             <button className="btn" disabled={!review} onClick={review}>
               {w.status === "failed" ? "Retry operation" : "Review exception"}
