@@ -1,0 +1,19 @@
+{
+  "name": "sleigh-the-backlog",
+  "private": true,
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "lint": "oxlint --no-error-on-unmatched-pattern --deny-warnings",
+    "typecheck": "turbo run typecheck"
+  },
+  "devDependencies": {
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
+    "turbo": "2.11.14",
+    "typescript": "7.0.2"
+  },
+  "packageManager": "pnpm@11.29.0"
+}
