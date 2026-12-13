@@ -1,0 +1,25 @@
+apps/worker/src/tms.ts
+  s_e65ac647a75736::t_26275648ab5127 21-22,58-59
+apps/worker/test/api.test.ts
+  s_e65ac647a75736::t_26275648ab5127 733-792
+apps/worker/src/worker.ts
+  s_e65ac647a75736::t_26275648ab5127 183-185
+apps/worker/README.md
+  s_e65ac647a75736::t_26275648ab5127 64-71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "02146323188d1eb82669db9bd728a697c7248a1d",
+  "prompts": {},
+  "sessions": {
+    "s_e65ac647a75736": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27123-5bd6-7b73-a65f-d4eb87fcf96f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
