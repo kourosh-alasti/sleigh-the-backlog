@@ -1,0 +1,32 @@
+packages/workstreams/src/index.ts
+  s_e65ac647a75736::t_363e39972f2427 67
+apps/worker/src/workflow.ts
+  s_e65ac647a75736::t_363e39972f2427 52-58,90-92,288-293
+apps/worker/test/workflow.test.ts
+  s_e65ac647a75736::t_363e39972f2427 351-384
+apps/worker/src/worker.ts
+  s_e65ac647a75736::t_363e39972f2427 131,149-152
+  ai_agent 114-120,141-144,154
+apps/worker/test/api.test.ts
+  s_e65ac647a75736::t_363e39972f2427 242-278
+apps/worker/README.md
+  s_e65ac647a75736::t_363e39972f2427 54,68
+apps/worker/src/tms.ts
+  s_e65ac647a75736::t_363e39972f2427 5-9,30,35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "89cc2e124320449d21c68750d584776199c1fbea",
+  "prompts": {},
+  "sessions": {
+    "s_e65ac647a75736": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27123-5bd6-7b73-a65f-d4eb87fcf96f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
