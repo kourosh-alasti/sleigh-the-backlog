@@ -1,0 +1,20 @@
+{
+  "name": "@sleigh/tms",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "dev": "node --watch --env-file-if-exists=../../.env --env-file-if-exists=../../.env.local src/app.ts",
+    "start": "node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.local dist/app.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@sleigh/workstreams": "workspace:*",
+    "@vercel/board": "0.78.1",
+    "hono": "5.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5"
+  }
+}

@@ -34,6 +34,18 @@
         "TMS_URL",
         "TMS_TOKEN"
       ]
+    },
+    "@sleigh/tms#dev": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": [
+        "TMS_*",
+        "WORKER_URL",
+        "WORKER_TOKEN",
+        "BOARD_*",
+        "VERCEL_ORG_ID",
+        "VERCEL_OIDC_TOKEN"
+      ]
     }
   }
 }

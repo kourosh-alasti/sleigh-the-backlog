@@ -1,0 +1,160 @@
+import { Hono } from "hono";
+import { bearerAuth } from "hono/bearer-auth";
+import { bodyLimit } from "hono/body-limit";
+import type { Workstream } from "@sleigh/workstreams";
+import { addHistory, get, lines, run, shipment, transaction } from "./db.ts";
+import type { Stock } from "./db.ts";
+import { shipmentInput } from "./manifest.ts";
+import { money } from "./format.ts";
+
+// The body the worker posts after each state change (see apps/worker/src/tms.ts).
+export interface PlatformUpdate {
+  status: Workstream["status"];
+  dispatching: boolean;
+  plan?: Workstream["plan"];
+  offer?: Workstream["offer"];
+  assignment?: Workstream["assignment"];
+  financials?: Workstream["financials"];
+  dispatch?: Workstream["dispatch"];
+  delivery?: Workstream["delivery"];
+  exception?: Workstream["exceptions"][number];
+}
+
+interface Receipt {
+  key: string;
+  applied_at: number | null;
+  expired: number;
+}
+
+const statusLabel: Record<Workstream["status"], string> = {
+  running: "Planning",
+  needs_input: "On hold",
+  awaiting_response: "Awaiting driver",
+  awaiting_approval: "Awaiting approval",
+  in_transit: "In transit",
+  closed: "Delivered",
+  failed: "Platform error",
+};
+
+function describe(update: PlatformUpdate) {
+  const parts = [statusLabel[update.status]];
+  if (update.plan)
+    parts.push(
+      `plan ${update.plan.pallets} pallets, ${Math.round(update.plan.weightLb).toLocaleString()} lb`,
+    );
+  if (update.financials)
+    parts.push(
+      `cost ${money(update.financials.totalCostCents)}, margin ${update.financials.marginPct.toFixed(1)}%`,
+    );
+  if (update.status === "awaiting_response" && update.offer)
+    parts.push(`offer sent to ${update.offer.name}`);
+  if (update.exception && ["needs_input", "awaiting_approval"].includes(update.exception.status))
+    parts.push(update.exception.reason);
+  if (update.dispatching) parts.push("dispatch requested");
+  return parts.join(" · ");
+}
+
+// Applies one platform update to the shipment record. Runs inside a
+// transaction together with the idempotency-key insert.
+function apply(id: string, update: PlatformUpdate) {
+  const s = shipment(id)!;
+  run(
+    "UPDATE shipments SET status = ?, platform = ?, reserved = ?, updated_at = ? WHERE id = ?",
+    statusLabel[update.status] ?? update.status,
+    JSON.stringify(update),
+    update.delivery || !update.plan?.reserved ? null : JSON.stringify(update.plan.reserved),
+    Date.now(),
+    id,
+  );
+  addHistory(id, "operations platform", describe(update));
+  const driver = update.assignment;
+  if (driver && driver.id !== s.driver_id) {
+    run("UPDATE shipments SET driver_id = ? WHERE id = ?", driver.id, id);
+    const previous = get<{ name: string }>("SELECT name FROM drivers WHERE id = ?", s.driver_id);
+    addHistory(
+      id,
+      "operations platform",
+      previous
+        ? `Driver reassigned from ${previous.name} to ${driver.name}`
+        : `Driver assigned: ${driver.name}`,
+    );
+  }
+  if (update.delivery && !JSON.parse(s.platform ?? "{}").delivery) {
+    for (const line of lines(s)) {
+      const stock = get<Stock>("SELECT * FROM inventory WHERE sku = ?", line.sku);
+      if (stock)
+        run(
+          "UPDATE inventory SET on_hand = ? WHERE sku = ?",
+          Math.max(0, stock.on_hand - line.quantity),
+          line.sku,
+        );
+    }
+    addHistory(
+      id,
+      "operations platform",
+      `Delivery reconciled · invoice ${money(update.delivery.invoiceCents)}`,
+    );
+  }
+}
+
+export function gateway(token: string) {
+  const app = new Hono();
+  app.use("*", bearerAuth({ token }));
+  app.use("*", bodyLimit({ maxSize: 512 * 1024 }));
+
+  app.get("/shipments/:id", (c) => {
+    const s = shipment(c.req.param("id"));
+    return s ? c.json(shipmentInput(s)) : c.json({ error: "Unknown shipment" }, 404);
+  });
+
+  app.post("/shipments/:id/events", async (c) => {
+    const id = c.req.param("id");
+    const key = c.req.header("Idempotency-Key");
+    const update = (await c.req.json().catch(() => null)) as PlatformUpdate | null;
+    if (!key || !update || typeof update.status !== "string")
+      return c.json({ error: "Invalid update" }, 400);
+    if (!shipment(id)) return c.json({ error: "Unknown shipment" }, 404);
+    // The key lookup, the dispatch deadline check and the write happen in one
+    // transaction, so a retried request can never apply the update twice.
+    const receipt = transaction(() => {
+      const seen = get<Receipt>("SELECT * FROM gateway WHERE key = ?", key);
+      if (seen) return seen;
+      const now = Date.now();
+      const expired = update.dispatching && now > (update.dispatch?.validUntil ?? 0);
+      run(
+        "INSERT INTO gateway VALUES (?, ?, ?, ?, ?, ?, ?)",
+        key,
+        id,
+        now,
+        update.status,
+        update.dispatching ? 1 : 0,
+        expired ? null : now,
+        expired ? 1 : 0,
+      );
+      if (expired)
+        addHistory(
+          id,
+          "operations platform",
+          "Dispatch request arrived after its deadline and was refused",
+        );
+      else apply(id, update);
+      return { key, applied_at: expired ? null : now, expired: expired ? 1 : 0 };
+    });
+    if (receipt.expired) return c.json({ error: "Dispatch deadline passed" }, 410);
+    return c.json({ applied: true, appliedAt: receipt.applied_at });
+  });
+
+  // Lets the worker find out what happened to a dispatch whose response it lost.
+  app.get("/shipments/:id/events/:key", (c) => {
+    const receipt = get<Receipt>(
+      "SELECT * FROM gateway WHERE key = ? AND shipment_id = ?",
+      c.req.param("key"),
+      c.req.param("id"),
+    );
+    if (!receipt) return c.json({ error: "Unknown key" }, 404);
+    if (receipt.expired) return c.json({ error: "Dispatch deadline passed" }, 410);
+    return c.json({ applied: true, appliedAt: receipt.applied_at });
+  });
+
+  return app;
+}
