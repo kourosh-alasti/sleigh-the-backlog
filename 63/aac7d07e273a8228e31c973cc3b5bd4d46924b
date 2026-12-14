@@ -1,0 +1,30 @@
+apps/worker/src/tms.ts
+  s_63d408f4c2242a::t_03f8e272a8aeaa 29-40
+apps/worker/api/steps.ts
+  s_63d408f4c2242a::t_6279e032c16ee1 12-15
+  s_63d408f4c2242a::t_75c377f6394910 10-11,16-18
+apps/tms/api/events.ts
+  s_63d408f4c2242a::t_75c377f6394910 21-31,37-42
+apps/worker/test/api.test.ts
+  s_63d408f4c2242a::t_03f8e272a8aeaa 11,1195-1215
+README.md
+  s_63d408f4c2242a::t_75c377f6394910 26
+apps/worker/src/main.ts
+  s_63d408f4c2242a::t_03f8e272a8aeaa 6,21-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "63aac7d07e273a8228e31c973cc3b5bd4d46924b",
+  "prompts": {},
+  "sessions": {
+    "s_63d408f4c2242a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27244-c5a6-79b3-8fa2-ae07d51fbca4",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
