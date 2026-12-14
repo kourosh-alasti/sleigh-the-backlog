@@ -264,6 +264,15 @@ export async function receive(
     (r) =>
       r.status === "open" && r.party === party && (party !== "driver" || r.contactId === contactId),
   );
+  const previous = w.messages?.findLast(
+    (m) => m.direction === "outbound" && m.party === party && m.contactId === contactId,
+  );
+  const clarifyingIntent =
+    previous?.purpose === "clarification"
+      ? w.messages?.findLast(
+          (m) => m.direction === "inbound" && m.party === party && m.contactId === contactId,
+        )?.interpretation?.intent
+      : undefined;
   const { result, by } = await team.interpreter.interpret({
     party,
     purpose: request?.purpose,
@@ -271,11 +280,9 @@ export async function receive(
     context: {
       offerPayCents: w.offer?.payCents,
       eta: w.plan ? new Date(w.plan.eta).toISOString() : undefined,
+      clarifyingIntent,
     },
   });
-  const previous = w.messages?.findLast(
-    (m) => m.direction === "outbound" && m.party === party && m.contactId === contactId,
-  );
   const message: Message = {
     id: event.sourceEventId ?? randomUUID(),
     party,

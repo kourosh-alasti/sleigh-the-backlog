@@ -202,6 +202,24 @@ test("a short delay inside policy is applied and the customer is told, with nobo
   assert.equal(sent("customer").at(-1)!.purpose, "eta_update");
 });
 
+test("a duration answers a delay clarification without needing to repeat the delay", async () => {
+  const { w, drive, text, sent } = setup();
+  await drive();
+  await drive(text("driver", "yes"));
+  // A duration on its own has no meaning until the worker asks for one.
+  assert.equal(
+    interpretWithRules({ party: "driver", text: "20 minutes", context: {} }).intent,
+    "unclear",
+  );
+  await drive(text("driver", "I'm running late"));
+  assert.match(sent("driver").at(-1)!.text, /How long do you expect the delay/);
+  await drive(text("driver", "20 minutes"));
+  assert.equal(w.status, "in_transit");
+  assert.equal(w.delayMinutes, 20);
+  assert.equal(sent("customer").at(-1)!.purpose, "eta_update");
+  assert.equal(w.messages!.findLast((m) => m.direction === "inbound")!.needsAttention, undefined);
+});
+
 test("an unanswered offer is reminded, then moves to the next driver", async () => {
   const { w, drive, remind, sent } = setup();
   await drive();

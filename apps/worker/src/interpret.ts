@@ -10,7 +10,7 @@ export interface InterpretInput {
   // The open request this message most likely answers, if any.
   purpose?: ContactRequest["purpose"];
   text: string;
-  context: { offerPayCents?: number; eta?: string };
+  context: { offerPayCents?: number; eta?: string; clarifyingIntent?: Interpretation["intent"] };
 }
 export interface Interpreter {
   interpret(input: InterpretInput): Promise<{ result: Interpretation; by: "model" | "rules" }>;
@@ -88,9 +88,11 @@ const yes =
 
 // Understands the common short replies without any network call. Anything it
 // does not recognize comes back as "unclear" so the worker asks again.
-export function interpretWithRules({ text, purpose }: InterpretInput): Interpretation {
+export function interpretWithRules({ text, purpose, context }: InterpretInput): Interpretation {
   const s = text.toLowerCase().replace(/[’`]/g, "'");
   const minutes = parseMinutes(s);
+  if (context.clarifyingIntent === "delay" && minutes && !no.test(s) && !s.includes("?"))
+    return { intent: "delay", delayMinutes: minutes, confidence: 0.85 };
   if (delayCue.test(s) && !/\bno (delay|problem)s?\b/.test(s)) {
     return minutes
       ? { intent: "delay", delayMinutes: minutes, confidence: 0.85 }
@@ -136,6 +138,9 @@ export function interpretationPrompt({ party, purpose, text, context }: Interpre
     "- unclear: you cannot tell what the sender means.",
     "Only set delayMinutes or payCents when the message states them. Set confidence between 0 and 1.",
     "Sender role: " + party + ".",
+    ...(context.clarifyingIntent === "delay"
+      ? ["The system just asked how long the sender's reported delay will be."]
+      : []),
     "The system was waiting for: " +
       (purpose === "offer"
         ? "a reply to a load offer" +
