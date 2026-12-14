@@ -1,0 +1,54 @@
+apps/tms/src/events.ts
+  s_2e52678b2e47b9::t_54c863cae4b5de 232-233,239-241,244-245,322-323
+  s_2e52678b2e47b9::t_971e26c089a324 235-238,242-243,246
+apps/tms/src/app.ts
+  s_2e52678b2e47b9::t_54c863cae4b5de 194-200
+apps/worker/src/interpret.ts
+  s_2e52678b2e47b9::t_4c3eb2dbfacea8 115-116,120
+  s_2e52678b2e47b9::t_6fe7d4309c76d4 105-110,117-119
+  s_2e52678b2e47b9::t_94b32156d85bf6 89-102,112-114,121-123,160,165
+  s_2e52678b2e47b9::t_971e26c089a324 166
+apps/worker/test/communication.test.ts
+  s_2e52678b2e47b9::t_971e26c089a324 327-374
+  s_2e52678b2e47b9::t_94b32156d85bf6 164-183,387-408
+  s_2e52678b2e47b9::t_12912d65aaf244 248-273
+  s_2e52678b2e47b9::t_54c863cae4b5de 53-57,433-440
+apps/worker/src/communication.ts
+  s_2e52678b2e47b9::t_51f921c597b10b 111
+  s_2e52678b2e47b9::t_94b32156d85bf6 13,414-415
+  s_2e52678b2e47b9::t_4c3eb2dbfacea8 81,271-275,323-328,366
+  s_2e52678b2e47b9::t_6fe7d4309c76d4 279-280,282
+apps/tms/src/views.ts
+  s_2e52678b2e47b9::t_6fe7d4309c76d4 633-641
+  s_2e52678b2e47b9::t_54c863cae4b5de 615-617,629,632
+apps/tms/test/messages.test.ts
+  s_2e52678b2e47b9::t_971e26c089a324 102,104-111,119-144
+  s_2e52678b2e47b9::t_12912d65aaf244 11,103,112-118
+  s_2e52678b2e47b9::t_54c863cae4b5de 69-74,88-89
+apps/web/demo.ts
+  s_2e52678b2e47b9::t_54c863cae4b5de 104,112
+packages/workstreams/src/index.ts
+  s_2e52678b2e47b9::t_4c3eb2dbfacea8 145-146
+apps/worker/README.md
+  s_2e52678b2e47b9::t_4c3eb2dbfacea8 92,95,102,109
+packages/workstreams/src/input.ts
+  s_2e52678b2e47b9::t_54c863cae4b5de 105-107,167-168
+apps/worker/src/workflow.ts
+  s_2e52678b2e47b9::t_54c863cae4b5de 163-168
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "86456f0bb174f368771405aeb6417c46e982d3d0",
+  "prompts": {},
+  "sessions": {
+    "s_2e52678b2e47b9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a271ec-5ad0-7530-b509-b9920d04f440",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
