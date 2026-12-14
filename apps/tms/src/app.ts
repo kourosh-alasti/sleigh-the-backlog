@@ -191,7 +191,13 @@ app.post("/messages/reply", async (c) => {
     await fire(
       form.shipmentId,
       "message.received",
-      { party: form.party, text: form.text },
+      {
+        party: form.party,
+        text: form.text,
+        contactId: form.contactId,
+        offerId: form.offerId,
+        dispatchId: form.dispatchId,
+      },
       "inbox",
     );
   } catch (error) {

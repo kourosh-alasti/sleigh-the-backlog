@@ -229,9 +229,21 @@ export function applyToTms(
       if (!isParty(input.party) || !body) throw new Error("Expected a sender and a message");
       if (input.party !== "driver") return { party: input.party, text: body };
       // A driver's text belongs to whoever holds the offer or the load right now.
-      const contactId = update?.offer?.id ?? update?.assignment?.id;
+      const driver = update?.offer ?? update?.assignment;
+      const contactId = driver?.id;
       if (!contactId) throw new Error("No driver has been offered this shipment yet");
-      return { party: input.party, contactId, text: body };
+      const data: TmsEvent["data"] = { party: input.party, contactId, text: body };
+      if (update?.dispatch) data.dispatchId = update.dispatch.id;
+      else if (driver?.offerId) data.offerId = driver.offerId;
+      else throw new Error("Missing driver message identity");
+      if (
+        update?.delivery ||
+        (input.contactId !== undefined && input.contactId !== contactId) ||
+        (input.offerId !== undefined && input.offerId !== data.offerId) ||
+        (input.dispatchId !== undefined && input.dispatchId !== data.dispatchId)
+      )
+        throw new Error("Missing or stale driver message identity");
+      return data;
     }
     default:
       return {};
@@ -307,6 +319,8 @@ export function toCommand(event: TmsEvent, w: Workstream): ShipmentEvent {
         sourceEventId: event.id,
         from: data.party,
         contactId: typeof data.contactId === "string" ? data.contactId : undefined,
+        offerId: typeof data.offerId === "string" ? data.offerId : undefined,
+        dispatchId: typeof data.dispatchId === "string" ? data.dispatchId : undefined,
         text: String(data.text),
       };
     default:

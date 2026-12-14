@@ -50,6 +50,11 @@ function setup(input: ShipmentInput = example(), interpreter?: Interpreter) {
     type: "message",
     from,
     contactId: from === "driver" ? (w.offer ?? w.assignment)?.id : undefined,
+    ...(from === "driver"
+      ? w.dispatch
+        ? { dispatchId: w.dispatch.id }
+        : { offerId: (w.offer ?? w.assignment)?.offerId }
+      : {}),
     text: body,
   });
   const sent = (party: string) =>
@@ -156,6 +161,26 @@ test("a counter-offer accepts at the new pay and the margin rule still applies",
   assert.deepEqual(w.exceptions.at(-1)!.rules, ["Margin below policy"]);
 });
 
+test("questions and conditional replies never accept an offer or confirm dock readiness", async () => {
+  const { w, drive, text } = setup();
+  await drive();
+  for (const body of [
+    "Can you confirm the pickup time?",
+    "Yes, if you move pickup to tomorrow",
+    "I can do it for $700 if you change the destination",
+    "Would $700 be okay?",
+  ]) {
+    await drive(text("driver", body));
+    assert.equal(w.status, "awaiting_response");
+    assert.equal(w.assignment, undefined);
+    assert.equal(w.dispatch, undefined);
+    assert.equal(w.requests![0].status, "open");
+  }
+  await drive(text("driver", "yes"));
+  await drive(text("warehouse", "Can you confirm when we need to be ready?"));
+  assert.notEqual(w.requests!.find((r) => r.party === "warehouse")!.status, "answered");
+});
+
 test("a driver's text about a two hour delay becomes a disruption without a dispatcher", async () => {
   const { w, drive, text, sent } = setup();
   await drive();
@@ -220,6 +245,32 @@ test("a duration answers a delay clarification without needing to repeat the del
   assert.equal(w.messages!.findLast((m) => m.direction === "inbound")!.needsAttention, undefined);
 });
 
+test("a saved delay clarification survives a reminder and still requires approval above policy", async () => {
+  const { w, drive, remind, text, sent } = setup();
+  await drive();
+  await drive(text("driver", "yes"));
+  const eta = w.plan!.eta;
+  await drive(text("warehouse", "The dock is running late"));
+  assert.equal(sent("warehouse").at(-1)!.clarifyingIntent, "delay");
+  await remind();
+  assert.equal(sent("warehouse").at(-1)!.purpose, "reminder");
+  await drive(text("warehouse", "45 minutes"));
+  const issue = w.exceptions.at(-1)!;
+  assert.equal(issue.delayMinutes, 45);
+  assert.equal(w.status, "awaiting_approval");
+  assert.equal(w.plan!.eta, eta);
+  await drive({
+    type: "decision",
+    exceptionId: issue.id,
+    approved: true,
+    resolutionId: issue.resolutions?.[0]?.id,
+    by: "operator",
+  });
+  assert.equal(w.status, "in_transit");
+  assert.ok(w.plan!.eta > eta);
+  assert.equal(sent("customer").at(-1)!.purpose, "eta_update");
+});
+
 test("an unanswered offer is reminded, then moves to the next driver", async () => {
   const { w, drive, remind, sent } = setup();
   await drive();
@@ -273,6 +324,54 @@ test("a message cannot approve anything, and a stale sender is refused", async (
   assert.equal(issue.status, "awaiting_approval");
 });
 
+test("a deferred yes cannot accept revised terms for the same driver", async () => {
+  const { run, w, drive, text } = setup();
+  await drive();
+  const original = text("driver", "Yes");
+  const manifest = structuredClone(w.manifest);
+  manifest.drivers[0].payCents = 75000;
+  manifest.revenueCents = 240000;
+  await drive({ type: "revise", manifest });
+  const issue = w.exceptions.at(-1)!;
+  await drive({
+    type: "decision",
+    exceptionId: issue.id,
+    approved: true,
+    resolutionId: issue.resolutions?.[0]?.id,
+    by: "operator",
+  });
+  assert.equal(w.offer!.id, "d1");
+  assert.notEqual(w.offer!.offerId, (original as Extract<Action, { type: "message" }>).offerId);
+  assert.throws(() => accept(run, original), /original offer or dispatch/);
+  assert.equal(w.assignment, undefined);
+  assert.equal(w.status, "awaiting_response");
+  await drive(text("driver", "Yes"));
+  assert.equal(w.assignment!.payCents, 75000);
+  assert.equal(w.status, "in_transit");
+});
+
+test("a deferred driver delay cannot affect a redispatched trip", async () => {
+  const { run, w, drive, text } = setup();
+  await drive();
+  await drive(text("driver", "yes"));
+  const original = text("driver", "Running 20 minutes late");
+  await drive({ type: "revise", manifest: structuredClone(w.manifest) });
+  const issue = w.exceptions.at(-1)!;
+  await drive({
+    type: "decision",
+    exceptionId: issue.id,
+    approved: true,
+    resolutionId: issue.resolutions?.[0]?.id,
+    by: "operator",
+  });
+  await drive(text("driver", "yes"));
+  assert.notEqual(w.dispatch!.id, (original as Extract<Action, { type: "message" }>).dispatchId);
+  assert.throws(() => accept(run, original), /original offer or dispatch/);
+  assert.equal(w.delayMinutes, 0);
+  await drive(text("driver", "Running 20 minutes late"));
+  assert.equal(w.delayMinutes, 20);
+});
+
 test("a customer question gets the current status and a change request goes to a dispatcher", async () => {
   const { w, drive, text, sent } = setup();
   await drive();
@@ -283,6 +382,30 @@ test("a customer question gets the current status and a change request goes to a
   assert.equal(w.status, "awaiting_response");
   await drive(text("customer", "Deliver to 14 Oak St instead please"));
   assert.equal(w.messages!.findLast((m) => m.direction === "inbound")!.needsAttention, true);
+});
+
+test("customer questions about changing delivery are escalated instead of answered with status", async () => {
+  // Enforce the same boundary when a model labels the change as a question.
+  const interpreters = [
+    undefined,
+    modelInterpreter(async () => ({ intent: "question", confidence: 0.9 })),
+  ];
+  for (const interpreter of interpreters) {
+    const { w, drive, text, sent } = setup(example(), interpreter);
+    await drive();
+    for (const body of [
+      "Can you deliver tomorrow morning instead?",
+      "Can you change the delivery address?",
+      "What would the ETA be at a different location?",
+    ]) {
+      await drive(text("customer", body));
+      assert.equal(w.messages!.findLast((m) => m.direction === "inbound")!.needsAttention, true);
+      assert.match(sent("customer").at(-1)!.text, /dispatcher will follow up/);
+      assert.equal(w.status, "awaiting_response");
+    }
+    await drive(text("customer", "Where is my shipment?"));
+    assert.equal(sent("customer").at(-1)!.purpose, "status");
+  }
 });
 
 async function until(check: () => boolean, timeout = 8000) {
@@ -307,7 +430,14 @@ test("POST /messages finds the sender's shipment and ignores a replayed message"
   await until(() => worker.get("routed")!.status === "awaiting_response");
   assert.equal((await post({ from: "driver", text: "" })).status, 400);
   assert.equal((await post({ from: "driver", contactId: "nobody", text: "yes" })).status, 404);
-  const message = { sourceEventId: "sms-1", from: "driver", contactId: "d1", text: "Yes" };
+  assert.equal((await post({ from: "driver", contactId: "d1", text: "yes" })).status, 409);
+  const message = {
+    sourceEventId: "sms-1",
+    from: "driver",
+    contactId: "d1",
+    offerId: worker.get("routed")!.offer!.offerId,
+    text: "Yes",
+  };
   assert.equal((await post(message)).status, 202);
   await until(() => worker.get("routed")!.status === "in_transit");
   const version = worker.get("routed")!.version;

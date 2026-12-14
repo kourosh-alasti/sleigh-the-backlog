@@ -160,6 +160,12 @@ export function accept(run: Run, event: Action) {
     const driver = w.offer ?? w.assignment;
     if (event.from === "driver" && (!driver || (event.contactId ?? driver.id) !== driver.id))
       throw new Conflict("Message sender does not match the current driver");
+    if (event.from === "driver") {
+      const matches = w.dispatch
+        ? event.dispatchId === w.dispatch.id && event.offerId === undefined
+        : !!driver?.offerId && event.offerId === driver.offerId && event.dispatchId === undefined;
+      if (!matches) throw new Conflict("Message does not match the original offer or dispatch");
+    }
   } else if (event.type === "disruption") {
     if (!canDisrupt(run, w.status)) throw new Conflict("Resolve the active step first");
   } else if (event.type === "driver") {

@@ -8,6 +8,7 @@ const { all, shipment } = await import("../src/db.ts");
 const { applyToTms, toCommand } = await import("../src/events.ts");
 const { gateway } = await import("../src/gateway.ts");
 const { shipmentInput } = await import("../src/manifest.ts");
+const { threads } = await import("../src/views.ts");
 
 const id = "SHP-10481";
 const rows = () =>
@@ -65,7 +66,12 @@ test("a reply becomes a message command bound to the driver who holds the offer"
     /No driver/,
   );
   const data = applyToTms(row, "message.received", { party: "driver", text: " Running late " });
-  assert.deepEqual(data, { party: "driver", contactId: "drv-chen", text: "Running late" });
+  assert.deepEqual(data, {
+    party: "driver",
+    contactId: "drv-chen",
+    offerId: "offer-1",
+    text: "Running late",
+  });
   const event: TmsEvent = {
     id: "evt-1",
     shipmentId: id,
@@ -79,6 +85,8 @@ test("a reply becomes a message command bound to the driver who holds the offer"
     sourceEventId: "evt-1",
     from: "driver",
     contactId: "drv-chen",
+    offerId: "offer-1",
+    dispatchId: undefined,
     text: "Running late",
   });
   const customer = applyToTms(row, "message.received", { party: "customer", text: "Where is it?" });
@@ -90,4 +98,47 @@ test("new shipments carry the reminder interval from TMS settings", async () => 
   assert.equal(shipmentInput(shipment(id)!).policy!.followUpMinutes, 15);
   setSetting("follow_up_minutes", "1");
   assert.equal(shipmentInput(shipment(id)!).policy!.followUpMinutes, 1);
+});
+
+test("queued driver messages keep their original offer or dispatch instead of rebinding on delivery", async () => {
+  for (const binding of [{ offerId: "offer-old" }, { dispatchId: "trip-old" }]) {
+    const update = {
+      status: "dispatchId" in binding ? "in_transit" : "awaiting_response",
+      ...(binding.dispatchId
+        ? { assignment: { id: "drv-chen" }, dispatch: { id: binding.dispatchId } }
+        : { offer: { id: "drv-chen", offerId: binding.offerId } }),
+    };
+    const row = { ...shipment(id)!, platform: JSON.stringify(update) };
+    const rendered = String(await threads(row, "/messages"));
+    assert.match(
+      rendered,
+      binding.dispatchId
+        ? /name="dispatchId" value="trip-old"/
+        : /name="offerId" value="offer-old"/,
+    );
+    const data = applyToTms(row, "message.received", { party: "driver", text: "Yes" });
+    const command = toCommand(
+      {
+        id: "queued-1",
+        shipmentId: id,
+        type: "message.received",
+        source: "inbox",
+        occurredAt: new Date().toISOString(),
+        data,
+      },
+      {
+        offer: { id: "drv-chen", offerId: "offer-new" },
+        dispatch: { id: "trip-new" },
+      } as Workstream,
+    );
+    assert.equal(command.type, "message");
+    if (command.type !== "message") throw new Error("Expected message");
+    assert.equal(command.offerId, binding.offerId);
+    assert.equal(command.dispatchId, binding.dispatchId);
+    // A form rendered for an old conversation must also fail at submission.
+    assert.throws(
+      () => applyToTms(row, "message.received", { party: "driver", text: "Yes", offerId: "stale" }),
+      /stale driver message identity/,
+    );
+  }
 });

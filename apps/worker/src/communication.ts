@@ -10,6 +10,7 @@ import type {
   Workstream,
 } from "@sleigh/workstreams";
 import type { Collaboration, Operation } from "./collaboration.ts";
+import { isStatusQuestion } from "./interpret.ts";
 
 // Messages the worker exchanges with drivers, warehouses and customers.
 // Outbound text always comes from the templates below. Inbound text is
@@ -77,6 +78,7 @@ interface Outbound {
   expectsReply?: ContactRequest["purpose"];
   // Ties a reminder or clarification to the request it belongs to.
   requestId?: string;
+  clarifyingIntent?: Interpretation["intent"];
 }
 
 export async function say(op: Operation, team: Collaboration, phase: PhaseId, out: Outbound) {
@@ -106,6 +108,7 @@ export async function say(op: Operation, team: Collaboration, phase: PhaseId, ou
     text: out.text,
     at: now,
     requestId,
+    ...(out.clarifyingIntent !== undefined ? { clarifyingIntent: out.clarifyingIntent } : {}),
   });
   if (messages.length > historyLimit) messages.splice(0, messages.length - historyLimit);
   await team.publish(op, phase, "communications", `To ${out.party}: ${out.text}`);
@@ -265,13 +268,18 @@ export async function receive(
       r.status === "open" && r.party === party && (party !== "driver" || r.contactId === contactId),
   );
   const previous = w.messages?.findLast(
-    (m) => m.direction === "outbound" && m.party === party && m.contactId === contactId,
+    (m) =>
+      m.direction === "outbound" &&
+      m.party === party &&
+      m.contactId === contactId &&
+      m.purpose !== "reminder",
   );
   const clarifyingIntent =
     previous?.purpose === "clarification"
-      ? w.messages?.findLast(
+      ? (previous.clarifyingIntent ??
+        w.messages?.findLast(
           (m) => m.direction === "inbound" && m.party === party && m.contactId === contactId,
-        )?.interpretation?.intent
+        )?.interpretation?.intent)
       : undefined;
   const { result, by } = await team.interpreter.interpret({
     party,
@@ -312,8 +320,12 @@ export async function receive(
     }),
   );
 
-  const reply = (purpose: Message["purpose"], text: string, requestId?: string) =>
-    say(op, team, phase, { party, contactId, purpose, text, requestId });
+  const reply = (
+    purpose: Message["purpose"],
+    text: string,
+    requestId?: string,
+    clarifyingIntent?: Interpretation["intent"],
+  ) => say(op, team, phase, { party, contactId, purpose, text, requestId, clarifyingIntent });
   const answered = () => {
     if (!request) return;
     request.status = "answered";
@@ -351,7 +363,7 @@ export async function receive(
             : request?.purpose === "pickup_confirmation"
               ? "Sorry, we did not catch that. Reply YES if the dock will be ready, or tell us how long the delay is."
               : "Sorry, we did not catch that. Could you say it another way?";
-    return void (await reply("clarification", question, request?.id));
+    return void (await reply("clarification", question, request?.id, result.intent));
   }
 
   const delayed = async (reason: string, driverDelay: boolean): Promise<Action | undefined> => {
@@ -399,7 +411,8 @@ export async function receive(
     }
     return void (await escalate("Warehouse message needs a reply"));
   }
-  if (intent === "question") return void (await reply("status", statusText(w)));
+  if (intent === "question" && isStatusQuestion(event.text))
+    return void (await reply("status", statusText(w)));
   if (intent === "confirm" || intent === "accept") return;
   return void (await escalate("Customer request needs a dispatcher"));
 }

@@ -612,7 +612,9 @@ export function threads(s: ShipmentRow, returnTo: string) {
     "SELECT * FROM messages WHERE shipment_id = ? ORDER BY at, rowid",
     s.id,
   );
-  const currentDriver = platform(s)?.offer?.id ?? platform(s)?.assignment?.id;
+  const update = platform(s);
+  const driver = update?.offer ?? update?.assignment;
+  const currentDriver = driver?.id;
   return html`<div class="threads">
     ${parties.map((party) => {
       const messages = rows.filter((m) => m.party === party);
@@ -624,10 +626,19 @@ export function threads(s: ShipmentRow, returnTo: string) {
           : party === "warehouse"
             ? s.origin
             : customerName(s.customer_id);
-      const canReply = party !== "driver" || !!currentDriver;
+      const canReply = party !== "driver" || (!!currentDriver && !update?.delivery);
       const hidden = html`<input type="hidden" name="shipmentId" value="${s.id}" />
         <input type="hidden" name="party" value="${party}" />
-        <input type="hidden" name="returnTo" value="${returnTo}" />`;
+        <input type="hidden" name="returnTo" value="${returnTo}" />
+        ${
+          party === "driver"
+            ? html`<input type="hidden" name="contactId" value="${currentDriver}" /> ${
+                  update?.dispatch
+                    ? html`<input type="hidden" name="dispatchId" value="${update.dispatch.id}" />`
+                    : html`<input type="hidden" name="offerId" value="${driver?.offerId}" />`
+                }`
+            : ""
+        }`;
       return html`<div class="thread">
         <h4>${partyLabel[party]} <small>· ${who}</small></h4>
         <div class="bubbles">

@@ -102,6 +102,9 @@ export const eventSchema = z.discriminatedUnion("type", [
     sourceEventId: text.optional(),
     from: partySchema,
     contactId: id.optional(),
+    // Driver replies must retain the offer or trip they originally answered.
+    offerId: text.optional(),
+    dispatchId: text.optional(),
     text: messageText,
   }),
   z.strictObject({
@@ -161,6 +164,8 @@ export const inboundMessageSchema = z.strictObject({
   shipmentId: id.optional(),
   from: partySchema,
   contactId: id.optional(),
+  offerId: text.optional(),
+  dispatchId: text.optional(),
   text: messageText,
 });
 

@@ -101,6 +101,7 @@ for (const [index, [from, to, customer, name, miles, rate, scenario]] of loads.e
       type: "message",
       from: "driver",
       contactId: assigned.assignment!.id,
+      dispatchId: assigned.dispatch!.id,
       text: "Running about 20 minutes behind, traffic on the 5.",
     });
   if (scenario === "late-text")
@@ -108,6 +109,7 @@ for (const [index, [from, to, customer, name, miles, rate, scenario]] of loads.e
       type: "message",
       from: "driver",
       contactId: assigned.assignment!.id,
+      dispatchId: assigned.dispatch!.id,
       text: "Hey, I'm stuck at my previous delivery. Probably another two hours before I can leave.",
     });
   if (scenario === "delay")

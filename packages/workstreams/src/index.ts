@@ -142,6 +142,8 @@ export interface Message {
   at: number;
   // The request this message asks, reminds about or answers.
   requestId?: string;
+  // Outbound clarification: the missing value requested from this participant.
+  clarifyingIntent?: Interpretation["intent"];
   // Inbound only: what the worker understood, and which interpreter produced it.
   interpretation?: Interpretation;
   interpretedBy?: "model" | "rules";
