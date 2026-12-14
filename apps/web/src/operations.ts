@@ -5,27 +5,17 @@ import { html } from "hono/html";
 import { bodyLimit } from "hono/body-limit";
 import { commandSchema, shipmentSchema, WorkerError, type workerClient } from "@sleigh/workstreams";
 
-type Access = { id: string; name: string; canAct: boolean; demo?: boolean };
-type Session = { id: string; name: string } | undefined;
+type Operator = { id: string; name: string; canAct: boolean; demo?: boolean };
 
-export function accessFor(user: Session): Access | undefined {
-  if (!user) return;
-  const has = (ids = "") =>
-    ids
-      .split(",")
-      .map((v) => v.trim())
-      .includes(user.id);
-  const canAct = has(process.env.OPERATIONS_OPERATOR_IDS);
-  if (canAct || has(process.env.OPERATIONS_VIEWER_IDS))
-    return { id: user.id, name: user.name, canAct };
-}
+// There is no sign-in. Every request acts as this one operator, who can approve,
+// reject and retry. Decisions are recorded with this operator's ID.
+export const defaultOperator: Operator = { id: "operator", name: "Operator", canAct: true };
 
 export function operations(
   client: ReturnType<typeof workerClient>,
-  session: () => Promise<Session>,
-  access = accessFor,
+  operator: Operator = defaultOperator,
 ) {
-  const app = new Hono<{ Variables: { operator: Access } }>();
+  const app = new Hono<{ Variables: { operator: Operator } }>();
   const root = fileURLToPath(
     new URL(import.meta.url.endsWith(".ts") ? "../dist/public/" : "./public/", import.meta.url),
   );
@@ -35,13 +25,6 @@ export function operations(
   );
   app.use("*", async (c, next) => {
     c.header("Cache-Control", "private, no-store");
-    const user = await session();
-    if (!user)
-      return c.req.path === "/operations"
-        ? c.redirect("/")
-        : c.json({ error: "Sign in again." }, 401);
-    const operator = access(user);
-    if (!operator) return c.json({ error: "Operations access required." }, 403);
     c.set("operator", operator);
     await next();
   });
@@ -70,7 +53,7 @@ export function operations(
   });
 
   app.get("/api/workstreams", async (c) => c.json(await client.list()));
-  // Bound each connection so reconnects recheck the Neon session and permissions.
+  // Close each live connection after five minutes; the browser reconnects.
   const signal = (request: Request) =>
     AbortSignal.any([request.signal, AbortSignal.timeout(300_000)]);
   // Native fetch headers are immutable. Hono adds session and security headers

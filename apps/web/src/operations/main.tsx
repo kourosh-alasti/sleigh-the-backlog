@@ -363,9 +363,9 @@ function App() {
         {demo ? (
           <span className="demo">Demo</span>
         ) : (
-          <a className="avatar" title="Your account" href="/account">
+          <span className="avatar" title={mount.dataset.name}>
             {initials(mount.dataset.name!)}
-          </a>
+          </span>
         )}
       </header>
       <Notice error={error} retry={retry} />

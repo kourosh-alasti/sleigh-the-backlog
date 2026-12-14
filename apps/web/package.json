@@ -14,17 +14,13 @@
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",
     "@hono/node-server": "2.1.11",
-    "@neon/auth": "0.8.2",
-    "@neon/realtime": "0.2.3",
-    "@neondatabase/serverless": "1.2.2",
     "@sleigh/workstreams": "workspace:*",
     "@ui-sdk/core": "0.1.0-beta.25",
     "@ui-sdk/react": "0.1.0-beta.25",
     "hono": "5.0.2",
     "lucide-react": "^1.91.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "ws": "8.23.2"
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",

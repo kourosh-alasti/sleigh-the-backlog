@@ -35,14 +35,7 @@ app.use("*", async (c, next) => {
   await next();
 });
 app.get("/", (c) => c.redirect("/operations"));
-app.route(
-  "/operations",
-  operations(
-    client,
-    async () => user,
-    () => user,
-  ),
-);
+app.route("/operations", operations(client, user));
 serve({ hostname, port: Number(process.env.PORT ?? 3000), fetch: app.fetch }, (info) =>
   console.log("Operations demo at http://127.0.0.1:" + info.port),
 );

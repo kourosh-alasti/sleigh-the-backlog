@@ -5,7 +5,7 @@ import { secureHeaders } from "hono/secure-headers";
 import { test } from "node:test";
 import { Hono } from "hono";
 import { workerClient } from "@sleigh/workstreams";
-import { accessFor, operations } from "../src/operations.ts";
+import { operations } from "../src/operations.ts";
 
 const client = workerClient("http://worker.invalid", "private-token");
 const api = "/operations/api/workstreams";
@@ -22,37 +22,28 @@ const decision = {
   by: "spoofed",
 };
 
-function appFor(id?: string, upstream = client) {
-  return new Hono().use(secureHeaders()).route(
-    "/operations",
-    operations(upstream, async () =>
-      id ? { id, name: '"><script>unsafe()</script>' } : undefined,
-    ),
-  );
+function appFor(canAct = true, upstream = client) {
+  return new Hono()
+    .use(secureHeaders())
+    .route(
+      "/operations",
+      operations(upstream, { id: "operator", name: '"><script>unsafe()</script>', canAct }),
+    );
 }
 
-test("only allowlisted sessions can read operations, only operators can act", async (t) => {
-  process.env.OPERATIONS_OPERATOR_IDS = "other, operator";
-  process.env.OPERATIONS_VIEWER_IDS = "viewer";
+test("operations are open without sign-in, and a read-only operator cannot act", async (t) => {
   const fetch = t.mock.method(globalThis, "fetch", async () => Response.json([]));
-  assert.equal((await appFor().request("/operations")).status, 302);
-  for (const path of [api, api + "/one", api + "/one/live", "/operations/api/live"]) {
-    assert.equal((await appFor().request(path)).status, 401);
-    assert.equal((await appFor("outsider").request(path)).status, 403);
-  }
-  const viewer = appFor("viewer");
+  assert.equal((await appFor().request(api)).status, 200);
+  const viewer = appFor(false);
   assert.equal((await viewer.request(api + "/one/events", post(decision))).status, 403);
-  assert.equal(fetch.mock.callCount(), 0);
-  assert.equal((await viewer.request(api)).status, 200);
+  assert.equal(fetch.mock.callCount(), 1);
   const page = await (await viewer.request("/operations")).text();
   assert.match(page, /data-actions="false"/);
   assert.doesNotMatch(page, /<script>unsafe|private-token/);
-  assert.equal(accessFor({ id: "operator", name: "Test" })?.canAct, true);
 });
 
-test("forwards versioned decisions as the session user, accepts retry and limits commands", async (t) => {
-  process.env.OPERATIONS_OPERATOR_IDS = "operator";
-  const app = appFor("operator");
+test("forwards versioned decisions as the operator, accepts retry and limits commands", async (t) => {
+  const app = appFor();
   const path = api + "/one/events";
   const calls: Request[] = [];
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
@@ -81,23 +72,21 @@ test("forwards versioned decisions as the session user, accepts retry and limits
 });
 
 test("reports conflicts without leaking upstream details or resubmitting", async (t) => {
-  process.env.OPERATIONS_OPERATOR_IDS = "operator";
   const fetch = t.mock.method(
     globalThis,
     "fetch",
     async () => new Response("sensitive detail", { status: 409 }),
   );
-  const response = await appFor("operator").request(api + "/one/events", post(decision));
+  const response = await appFor().request(api + "/one/events", post(decision));
   assert.equal(response.status, 409);
   assert.doesNotMatch(await response.text(), /sensitive detail/);
   assert.equal(fetch.mock.callCount(), 1);
 });
 
 test(
-  "authenticated streams deliver events under secureHeaders and propagate disconnects",
+  "live streams deliver events under secureHeaders and propagate disconnects",
   { timeout: 5000 },
   async (t) => {
-    process.env.OPERATIONS_VIEWER_IDS = "viewer";
     // Native fetch gives responses immutable headers. Keep the socket open to catch buffering.
     const server = createServer((req, res) => {
       const event = req.url === "/live" ? "workstreams" : "workstream";
@@ -116,7 +105,7 @@ test(
     });
     const address = server.address();
     assert.ok(address && typeof address !== "string");
-    const app = appFor("viewer", workerClient("http://127.0.0.1:" + address.port));
+    const app = appFor(false, workerClient("http://127.0.0.1:" + address.port));
     for (const [path, event] of [
       ["/live", "workstreams"],
       ["/workstreams/one/live", "workstream"],

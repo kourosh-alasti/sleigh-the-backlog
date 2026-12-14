@@ -42,8 +42,5 @@ if (process.argv.includes("--watch")) {
   if (process.env.VERCEL === "1") {
     await mkdir("public/operations/assets", { recursive: true });
     await cp("dist/public", "public/operations/assets", { recursive: true });
-    // The Vercel build does not run tsc's emit, so dist/client.js does not
-    // exist there. Compile the browser script straight from its source.
-    await build({ entryPoints: ["src/client.ts"], outfile: "public/client.js", minify: true });
   }
 }

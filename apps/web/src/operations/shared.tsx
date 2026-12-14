@@ -193,7 +193,7 @@ export function useFeed<T extends Workstream | Summary[]>(id?: string) {
         error:
           prev.error ??
           (stream.readyState === EventSource.CLOSED
-            ? "Live updates ended. Check your session."
+            ? "Live updates ended. Reload to reconnect."
             : "Reconnecting to live updates…"),
       }));
     };

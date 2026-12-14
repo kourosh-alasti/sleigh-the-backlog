@@ -14,12 +14,9 @@
         "HOST",
         "PORT",
         "DATABASE_URL",
-        "NEON_AUTH_*",
-        "NEON_REALTIME_*",
         "WORKER_URL",
         "WORKER_TOKEN",
-        "WORKER_PORT",
-        "OPERATIONS_*"
+        "WORKER_PORT"
       ],
       "persistent": true
     },

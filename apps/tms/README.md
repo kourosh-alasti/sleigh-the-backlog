@@ -63,11 +63,11 @@ A reply is a `message.received` event with `data: {party, text}`. It is posted t
 Scripts can emit an event without the page:
 
 ```bash
-curl -X POST http://127.0.0.1:3200/simulate -H "Authorization: Bearer local-tms-token" -H "Content-Type: application/json" -d '{"shipmentId":"SHP-10482","type":"driver.delayed","data":{"delayMinutes":120}}'
+curl -X POST http://127.0.0.1:3200/simulate -H "Content-Type: application/json" -d '{"shipmentId":"SHP-10482","type":"driver.delayed","data":{"delayMinutes":120}}'
 ```
 
 ```bash
-curl -X POST http://127.0.0.1:3200/simulate -H "Authorization: Bearer local-tms-token" -H "Content-Type: application/json" -d '{"shipmentId":"SHP-10482","type":"message.received","data":{"party":"driver","text":"Stuck at my previous delivery, probably another two hours."}}'
+curl -X POST http://127.0.0.1:3200/simulate -H "Content-Type: application/json" -d '{"shipmentId":"SHP-10482","type":"message.received","data":{"party":"driver","text":"Stuck at my previous delivery, probably another two hours."}}'
 ```
 
 ## Which board
@@ -80,7 +80,7 @@ Bearer-authenticated with `TMS_TOKEN`, at the base URL `http://127.0.0.1:3200/ap
 
 Updates carry a `sequence`; a different update at or below the highest one already applied for the shipment gets 409.
 
-The pages are open only to a browser on the same machine. Through any other host name or address they ask for the user `tms` and `TMS_TOKEN` as the password.
+The pages and `/simulate` have no sign-in and are open to anyone who can reach the TMS.
 
 Settings: `TMS_PORT` (3200), `TMS_HOST` (127.0.0.1), `TMS_TOKEN` (required beyond loopback), `TMS_DB`, `WORKER_URL`, `WORKER_TOKEN`.
 

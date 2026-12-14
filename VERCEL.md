@@ -8,7 +8,7 @@ Import the **repository root** as one Vercel project. `vercel.json` defines thre
 | `tms`    | `/tms` and `/tms/*`                  | `worker` via injected `WORKER_URL`                                   |
 | `worker` | Internal only                        | `tms` via the deployment's public address, with `/tms/api/` appended |
 
-TMS pages require HTTP Basic authentication: user `tms`, password `TMS_TOKEN`. Its gateway and `/tms/simulate` use bearer `TMS_TOKEN`. The web app retains Neon authentication and its operator/viewer allowlists. Bindings provide private reachability; the application tokens still authenticate service calls.
+There is no user sign-in: the web app and the TMS pages, including `/tms/simulate`, are open to anyone with the URL. Only service-to-service calls are authenticated: the TMS gateway (`/tms/api/`) uses bearer `TMS_TOKEN` and the worker uses bearer `WORKER_TOKEN`. Bindings provide private reachability.
 
 Two private queue subscribers run background work. `tms-events` posts operational events to Board and delivers them to the worker. `shipment-steps` executes one worker transition per message and requeues Factory polling. Each subscriber is a function inside a service, declared as a `queue/v2beta` trigger under that service's `functions` in `vercel.json`: `apps/tms/api/events.ts` consumes `tms-events` and `apps/worker/api/steps.ts` consumes `shipment-steps`. A subscriber runs with its service's environment, so `tms-events` reaches the worker through the `WORKER_URL` binding and `shipment-steps` reaches TMS the same way the worker service does. Neither has a public rewrite.
 
@@ -16,7 +16,7 @@ Vercel rejects two services that bind to each other, and `tms` already binds to 
 
 ## Persistent state
 
-Vercel functions use Postgres through `DATABASE_URL`. The migration creates prefixed `tms_*` and `worker_*` tables beside the existing Neon Auth tables. It does not modify Auth tables. TMS transactions serialize inventory reservations, gateway receipts, resets, and shipment-number allocation. Worker transitions use a database lock per shipment, persistent checkpoints, and queue generations to ignore duplicate or stale jobs. An interrupted Factory launch still requires manual reconciliation before retry.
+Vercel functions use Postgres through `DATABASE_URL`. The migration creates prefixed `tms_*` and `worker_*` tables in the same database. TMS transactions serialize inventory reservations, gateway receipts, resets, and shipment-number allocation. Worker transitions use a database lock per shipment, persistent checkpoints, and queue generations to ignore duplicate or stale jobs. An interrupted Factory launch still requires manual reconciliation before retry.
 
 The queue message is published before committing the corresponding database state. Consumers acquire the matching database lock before reading that state. Failed publication rolls back the database change; a published message from a failed transaction cannot advance work.
 
@@ -36,10 +36,8 @@ pnpm db:seed
 Set these project variables before starting the services:
 
 - `DATABASE_URL`: the pooled connection URL for runtime traffic.
-- `WORKER_TOKEN` and `TMS_TOKEN`: strong shared service tokens. TMS_TOKEN also protects simulator access.
-- `APP_ORIGIN`: the full public origin, also registered as trusted in Neon Auth.
-- `NEON_AUTH_BASE_URL`, `NEON_AUTH_COOKIE_SECRET` (32+ characters), `NEON_REALTIME_URL`, and `NEON_REALTIME_SECRET` for the existing authenticated web app.
-- `OPERATIONS_OPERATOR_IDS` and/or `OPERATIONS_VIEWER_IDS` to grant shipment access.
+- `WORKER_TOKEN` and `TMS_TOKEN`: strong shared service tokens.
+- `APP_ORIGIN`: the full public origin.
 
 **Do not configure `WORKER_URL` or `TMS_URL` in Vercel, local env files used by `vercel dev`, or build settings.** The service binding injects `WORKER_URL` at runtime, for the queue subscribers as well, and the worker derives the TMS address from `VERCEL_URL`. A configured `TMS_URL` would override that address. Existing standalone launch scripts may continue to provide explicit URLs outside services mode. `DIRECT_DATABASE_URL` is only needed by the migration command.
 
