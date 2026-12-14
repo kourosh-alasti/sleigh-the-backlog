@@ -133,11 +133,11 @@ function quoteValue(value: unknown) {
 
 // Changes the TMS's own records the way the real-world event would, and
 // returns the cleaned-up details that go into the event envelope.
-export function applyToTms(
+export async function applyToTms(
   s: ShipmentRow,
   type: EventType,
   input: Record<string, unknown>,
-): TmsEvent["data"] {
+): Promise<TmsEvent["data"]> {
   const sku = lines(s)[0]?.sku ?? "";
   const update = platform(s);
   switch (type) {
@@ -165,11 +165,15 @@ export function applyToTms(
         (input.dispatchId !== undefined && input.dispatchId !== (dispatchId ?? ""))
       )
         throw new Error("Missing or stale driver for delay");
-      const driver = get<{ name: string }>("SELECT name FROM drivers WHERE id = ?", driverId);
+      const driver = await get<{ name: string }>("SELECT name FROM drivers WHERE id = ?", driverId);
       const dollars = quoteValue(input.expediteDollars);
       const minutes = quoteValue(input.expediteMinutes);
       const delayMinutes = number(input.delayMinutes, 120);
-      run("UPDATE drivers SET status = ? WHERE id = ?", `Delayed ${delayMinutes} min`, driverId);
+      await run(
+        "UPDATE drivers SET status = ? WHERE id = ?",
+        `Delayed ${delayMinutes} min`,
+        driverId,
+      );
       return {
         delayMinutes,
         driverId,
@@ -187,19 +191,19 @@ export function applyToTms(
     }
     case "inventory.shortage": {
       const onHand = number(input.onHand, 400);
-      run("UPDATE inventory SET on_hand = ? WHERE sku = ?", onHand, sku);
+      await run("UPDATE inventory SET on_hand = ? WHERE sku = ?", onHand, sku);
       return { sku, onHand };
     }
     case "pallet.updated": {
       const unitsPerPallet = Math.max(1, number(input.unitsPerPallet, 30));
-      run("UPDATE inventory SET units_per_pallet = ? WHERE sku = ?", unitsPerPallet, sku);
+      await run("UPDATE inventory SET units_per_pallet = ? WHERE sku = ?", unitsPerPallet, sku);
       return { sku, unitsPerPallet };
     }
     case "destination.changed": {
       const destination = text(input.destination, "");
-      if (!lane(s.origin, destination))
+      if (!(await lane(s.origin, destination)))
         throw new Error("No lane from " + s.origin + " to that destination");
-      run("UPDATE shipments SET destination = ? WHERE id = ?", destination, s.id);
+      await run("UPDATE shipments SET destination = ? WHERE id = ?", destination, s.id);
       return { from: s.destination, destination };
     }
     case "shipment.delivered": {
@@ -223,7 +227,7 @@ export function describeEvent(event: TmsEvent) {
 // Translates a TMS event into the command the worker accepts for a running
 // workstream. "shipment.created" is not handled here because it starts a
 // workstream instead of updating one.
-export function toCommand(event: TmsEvent, w: Workstream): ShipmentEvent {
+export async function toCommand(event: TmsEvent, w: Workstream): Promise<ShipmentEvent> {
   const { data } = event;
   switch (event.type) {
     case "driver.accepted":
@@ -257,9 +261,13 @@ export function toCommand(event: TmsEvent, w: Workstream): ShipmentEvent {
     case "inventory.shortage":
     case "pallet.updated":
     case "destination.changed": {
-      const s = shipment(event.shipmentId);
+      const s = await shipment(event.shipmentId);
       if (!s) throw new Error("Unknown shipment");
-      return { type: "revise", sourceEventId: event.id, manifest: shipmentInput(s).manifest };
+      return {
+        type: "revise",
+        sourceEventId: event.id,
+        manifest: (await shipmentInput(s)).manifest,
+      };
     }
     case "shipment.delivered":
       if (!w.dispatch?.id || w.delivery || data.dispatchId !== w.dispatch.id)

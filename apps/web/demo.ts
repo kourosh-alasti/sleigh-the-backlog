@@ -68,12 +68,12 @@ for (const [index, [from, to, customer, name, miles, rate, scenario]] of loads.e
   m.drivers[0].name = name;
   m.revenueCents = rate * 100;
   if (scenario === "shortage") m.items[0].available = 50;
-  worker.create(input);
+  await worker.create(input);
   async function settle(event?: Action) {
-    const snapshot = worker.get(id)!;
-    if (event) worker.send(id, snapshot.version, event);
-    while (worker.get(id)?.status === "running") await delay(20);
-    return worker.get(id)!;
+    const snapshot = (await worker.get(id))!;
+    if (event) await worker.send(id, snapshot.version, event);
+    while ((await worker.get(id))?.status === "running") await delay(20);
+    return (await worker.get(id))!;
   }
   const offer = await settle();
   if (scenario === "offer" || !offer.offer) continue;

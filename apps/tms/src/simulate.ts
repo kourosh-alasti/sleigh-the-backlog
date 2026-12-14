@@ -1,5 +1,7 @@
+import { serverless } from "@sleigh/workstreams/database";
+import { send } from "@vercel/queue";
 import { randomUUID } from "node:crypto";
-import { addHistory, run, shipment } from "./db.ts";
+import { addHistory, run, shipment, transaction } from "./db.ts";
 import { postEvent } from "./board.ts";
 import { applyToTms, describeEvent } from "./events.ts";
 import type { EventType, TmsEvent } from "./events.ts";
@@ -12,37 +14,44 @@ export async function fire(
   input: Record<string, unknown>,
   source: string,
 ) {
-  const s = shipment(shipmentId);
-  if (!s) throw new Error("Unknown shipment " + shipmentId);
-  const event: TmsEvent = {
-    id: "evt-" + randomUUID(),
-    type,
-    shipmentId,
-    occurredAt: new Date().toISOString(),
-    source,
-    data: applyToTms(s, type, input),
-  };
-  run(
-    "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, 'posting', NULL, 'waiting', NULL)",
-    event.id,
-    Date.now(),
-    shipmentId,
-    type,
-    source,
-    JSON.stringify(event.data),
-  );
-  addHistory(shipmentId, source, "Event emitted: " + describeEvent(event));
+  const event = await transaction(async () => {
+    const s = await shipment(shipmentId);
+    if (!s) throw new Error("Unknown shipment " + shipmentId);
+    const event: TmsEvent = {
+      id: "evt-" + randomUUID(),
+      type,
+      shipmentId,
+      occurredAt: new Date().toISOString(),
+      source,
+      data: await applyToTms(s, type, input),
+    };
+    await run(
+      "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, 'posting', NULL, 'waiting', NULL)",
+      event.id,
+      Date.now(),
+      shipmentId,
+      type,
+      source,
+      JSON.stringify(event.data),
+    );
+    await addHistory(shipmentId, source, "Event emitted: " + describeEvent(event));
+    if (serverless) await send("tms-events", { id: event.id }, { retentionSeconds: 604800 });
+    return event;
+  });
+  if (serverless) return event;
   try {
     const boardId = await postEvent(event);
-    run(
+    await run(
       "UPDATE events SET board_status = 'posted', board_detail = ? WHERE id = ?",
       boardId,
       event.id,
     );
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 300) : "Unknown error";
-    run(
-      "UPDATE events SET board_status = 'failed', board_detail = ?, worker_status = 'not sent' WHERE id = ?",
+    await run(
+      serverless
+        ? "UPDATE events SET board_status = 'failed', board_detail = ? WHERE id = ?"
+        : "UPDATE events SET board_status = 'failed', board_detail = ?, worker_status = 'not sent' WHERE id = ?",
       detail,
       event.id,
     );

@@ -9,7 +9,7 @@ const { shipment, get, run } = await import("../src/db.ts");
 const { applyToTms, toCommand } = await import("../src/events.ts");
 const { deliver, retryDeferred } = await import("../src/bridge.ts");
 const row = {
-  ...shipment("SHP-10481")!,
+  ...(await shipment("SHP-10481"))!,
   platform: JSON.stringify({
     status: "awaiting_response",
     offer: { id: "drv-chen", offerId: "offer-1" },
@@ -26,45 +26,54 @@ const event = (type: TmsEvent["type"], data: TmsEvent["data"]): TmsEvent => ({
 const offered = { offer: { id: "drv-chen", offerId: "offer-1" } } as Workstream;
 const replaced = { offer: { id: "drv-nair", offerId: "offer-2" } } as Workstream;
 
-test("driver replies retain the displayed offer across Board delivery", () => {
+test("driver replies retain the displayed offer across Board delivery", async () => {
   for (const type of ["driver.accepted", "driver.declined"] as const) {
-    assert.throws(() => applyToTms(row, type, { driverId: "drv-nair" }), /stale/);
-    const reply = event(type, applyToTms(row, type, { driverId: "drv-chen", offerId: "offer-1" }));
-    assert.deepEqual(toCommand(reply, offered), {
+    await assert.rejects(
+      async () => await applyToTms(row, type, { driverId: "drv-nair" }),
+      /stale/,
+    );
+    const reply = event(
+      type,
+      await applyToTms(row, type, { driverId: "drv-chen", offerId: "offer-1" }),
+    );
+    assert.deepEqual(await toCommand(reply, offered), {
       type: "driver",
       sourceEventId: reply.id,
       driverId: "drv-chen",
       offerId: "offer-1",
       accepted: type === "driver.accepted",
     });
-    assert.throws(() => toCommand(reply, replaced), /stale/);
-    assert.throws(() => toCommand(event(type, {}), replaced), /stale/);
+    await assert.rejects(async () => await toCommand(reply, replaced), /stale/);
+    await assert.rejects(async () => await toCommand(event(type, {}), replaced), /stale/);
   }
 });
 
-test("delay affects the offered driver and requires a complete explicit quote", () => {
+test("delay affects the offered driver and requires a complete explicit quote", async () => {
   assert.equal(row.driver_id, "drv-nair");
-  const driverStatus = (id: string) =>
-    get<{ status: string }>("SELECT status FROM drivers WHERE id=?", id)!.status;
-  const before = driverStatus(row.driver_id);
+  const driverStatus = async (id: string) =>
+    (await get<{ status: string }>("SELECT status FROM drivers WHERE id=?", id))!.status;
+  const before = await driverStatus(row.driver_id);
   for (const input of [
     {},
     { expediteDollars: "", expediteMinutes: "" },
     { expediteDollars: 140, expediteMinutes: " " },
     { expediteDollars: -1, expediteMinutes: 10 },
   ]) {
-    const data = applyToTms(row, "driver.delayed", input);
+    const data = await applyToTms(row, "driver.delayed", input);
     assert.equal(data.driverId, "drv-chen");
     assert.equal(data.expediteCents, undefined);
     const delay = event("driver.delayed", data);
-    assert.throws(() => toCommand(delay, replaced), /stale/);
-    const command = toCommand(delay, offered);
+    await assert.rejects(async () => await toCommand(delay, replaced), /stale/);
+    const command = await toCommand(delay, offered);
     assert.ok(command.type === "disruption" && !command.expedited);
   }
-  assert.equal(driverStatus("drv-chen"), "Delayed 120 min");
-  assert.equal(driverStatus(row.driver_id), before);
-  const data = applyToTms(row, "driver.delayed", { expediteDollars: "140", expediteMinutes: "0" });
-  const command = toCommand(event("driver.delayed", data), offered);
+  assert.equal(await driverStatus("drv-chen"), "Delayed 120 min");
+  assert.equal(await driverStatus(row.driver_id), before);
+  const data = await applyToTms(row, "driver.delayed", {
+    expediteDollars: "140",
+    expediteMinutes: "0",
+  });
+  const command = await toCommand(event("driver.delayed", data), offered);
   assert.ok(command.type === "disruption");
   assert.deepEqual(command.expedited, { delayMinutes: 0, expenseCents: 14000 });
 });
@@ -85,7 +94,7 @@ test("a delay survives a long planning inquiry and concurrent Board redelivery",
     assert.equal(JSON.parse(String(init.body)).event.sourceEventId, "evt-driver.delayed");
     return Response.json({ status: "running" });
   });
-  const delay = event("driver.delayed", applyToTms(row, "driver.delayed", {}));
+  const delay = event("driver.delayed", await applyToTms(row, "driver.delayed", {}));
   assert.equal((await deliver(delay)).status, "deferred");
   now += 5000;
   await retryDeferred();
@@ -186,15 +195,19 @@ test("a deferred acceptance cannot transfer to a revised offer for the same driv
   const result = await deliver(old);
   assert.equal(result.status, "rejected");
   assert.match(result.detail, /stale driver reply/);
-  assert.throws(
-    () => applyToTms(row, "driver.accepted", { driverId: "drv-chen", offerId: "older" }),
+  await assert.rejects(
+    async () =>
+      await applyToTms(row, "driver.accepted", { driverId: "drv-chen", offerId: "older" }),
     /stale/,
   );
 });
 
 test("delivery proof before dispatch cannot queue or close a subsequent trip", async (t) => {
   const pending = { ...row, platform: JSON.stringify({ status: "awaiting_approval" }) };
-  assert.throws(() => applyToTms(pending, "shipment.delivered", {}), /stale dispatch/);
+  await assert.rejects(
+    async () => await applyToTms(pending, "shipment.delivered", {}),
+    /stale dispatch/,
+  );
   let dispatched = false;
   let writes = 0;
   t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
@@ -219,14 +232,14 @@ for (const changed of [false, true]) {
       ...row,
       platform: JSON.stringify({ status: "in_transit", dispatch: { id: "trip-1" } }),
     };
-    assert.throws(
-      () => applyToTms(active, "shipment.delivered", { dispatchId: "trip-0" }),
+    await assert.rejects(
+      async () => await applyToTms(active, "shipment.delivered", { dispatchId: "trip-0" }),
       /stale dispatch/,
     );
     const proof = {
       ...event(
         "shipment.delivered",
-        applyToTms(active, "shipment.delivered", { dispatchId: "trip-1" }),
+        await applyToTms(active, "shipment.delivered", { dispatchId: "trip-1" }),
       ),
       id: "held-proof-" + changed,
     };
@@ -258,14 +271,14 @@ test("a legacy snapshot accepts newly bound events but never unbound Board messa
     platform: JSON.stringify({ status: "awaiting_response", offer: { id: "drv-chen" } }),
   };
   const current = platform(old)!;
-  const data = applyToTms(old, "driver.accepted", {
+  const data = await applyToTms(old, "driver.accepted", {
     driverId: "drv-chen",
     offerId: current.offer!.offerId,
   });
   assert.ok(data.offerId);
-  assert.throws(
-    () =>
-      toCommand(event("driver.accepted", { driverId: "drv-chen" }), {
+  await assert.rejects(
+    async () =>
+      await toCommand(event("driver.accepted", { driverId: "drv-chen" }), {
         ...offered,
         offer: current.offer,
       }),
@@ -275,13 +288,13 @@ test("a legacy snapshot accepts newly bound events but never unbound Board messa
     ...row,
     platform: JSON.stringify({ status: "in_transit", dispatch: { at: 100 } }),
   };
-  const proof = applyToTms(trip, "shipment.delivered", {
+  const proof = await applyToTms(trip, "shipment.delivered", {
     dispatchId: platform(trip)!.dispatch!.id,
   });
   assert.ok(proof.dispatchId);
-  assert.throws(
-    () =>
-      toCommand(event("shipment.delivered", { proof: "POD" }), {
+  await assert.rejects(
+    async () =>
+      await toCommand(event("shipment.delivered", { proof: "POD" }), {
         ...offered,
         offer: undefined,
         dispatch: platform(trip)!.dispatch,
@@ -292,17 +305,17 @@ test("a legacy snapshot accepts newly bound events but never unbound Board messa
 
 for (const type of ["driver.accepted", "driver.declined", "shipment.delivered"] as const) {
   test(type + " survives a gateway commit before worker acknowledgement", async (t) => {
-    const original = shipment(row.id)!.platform;
-    t.after(() => {
-      run("UPDATE shipments SET platform=? WHERE id=?", original, row.id);
+    const original = (await shipment(row.id))!.platform;
+    t.after(async () => {
+      await run("UPDATE shipments SET platform=? WHERE id=?", original, row.id);
     });
     const proof = type === "shipment.delivered";
     const update = proof
       ? { status: "in_transit", dispatch: { id: "trip-published" } }
       : { ...offered, status: "awaiting_response" };
-    run("UPDATE shipments SET platform=? WHERE id=?", JSON.stringify(update), row.id);
-    const data = applyToTms(
-      shipment(row.id)!,
+    await run("UPDATE shipments SET platform=? WHERE id=?", JSON.stringify(update), row.id);
+    const data = await applyToTms(
+      (await shipment(row.id))!,
       type,
       proof ? { dispatchId: "trip-published" } : { driverId: "drv-chen", offerId: "offer-1" },
     );
@@ -339,19 +352,19 @@ for (const type of ["driver.accepted", "driver.declined", "shipment.delivered"] 
 
 for (const outcome of ["commit", "recover", "supersede", "dispatch"]) {
   test("replacement delay during acknowledgement gap: " + outcome, async (t) => {
-    const original = shipment(row.id)!.platform;
-    t.after(() => {
-      run("UPDATE shipments SET platform=? WHERE id=?", original, row.id);
+    const original = (await shipment(row.id))!.platform;
+    t.after(async () => {
+      await run("UPDATE shipments SET platform=? WHERE id=?", original, row.id);
     });
     const driver = replaced.offer!;
     const published =
       outcome === "dispatch"
         ? { status: "in_transit", assignment: driver, dispatch: { id: "trip-b" } }
         : { status: "awaiting_response", offer: driver };
-    const publish = (update: unknown) =>
-      run("UPDATE shipments SET platform=? WHERE id=?", JSON.stringify(update), row.id);
-    publish(published);
-    const data = applyToTms(shipment(row.id)!, "driver.delayed", {
+    const publish = async (update: unknown) =>
+      await run("UPDATE shipments SET platform=? WHERE id=?", JSON.stringify(update), row.id);
+    await publish(published);
+    const data = await applyToTms((await shipment(row.id))!, "driver.delayed", {
       driverId: driver.id,
       delayMinutes: 120,
     });
@@ -385,7 +398,7 @@ for (const outcome of ["commit", "recover", "supersede", "dispatch"]) {
       outcome === "supersede"
         ? { status: "awaiting_response", offer: { ...driver, offerId: "new" } }
         : published;
-    publish(snapshot);
+    await publish(snapshot);
     await retryDeferred();
     await retryDeferred();
     assert.equal((await deliver(delay)).status, outcome === "supersede" ? "rejected" : "accepted");

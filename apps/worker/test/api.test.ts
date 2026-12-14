@@ -10,8 +10,8 @@ import { example } from "../src/example.ts";
 import { Worker } from "../src/worker.ts";
 import { httpTms } from "../src/tms.ts";
 
-function settled(worker: Worker, id: string, timeout = 3000): Promise<Workstream> {
-  const w = worker.get(id)!;
+async function settled(worker: Worker, id: string, timeout = 3000): Promise<Workstream> {
+  const w = (await worker.get(id))!;
   if (w.status !== "running") return Promise.resolve(w);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -35,7 +35,7 @@ const post = (body: unknown) => ({
 
 test("authenticated API rejects invalid input, duplicates and stale versions, streams snapshots", async (t) => {
   const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")), 1);
-  t.after(() => worker.close());
+  t.after(async () => await worker.close());
   const app = api(worker, "test");
   const input = example("api");
   const path = "/workstreams/api";
@@ -58,7 +58,7 @@ test("authenticated API rejects invalid input, duplicates and stale versions, st
   }
   const event = {
     type: "driver",
-    offerId: worker.get("api")!.offer!.offerId,
+    offerId: (await worker.get("api"))!.offer!.offerId,
     driverId: "d1",
     accepted: true,
   };
@@ -66,7 +66,7 @@ test("authenticated API rejects invalid input, duplicates and stale versions, st
   assert.equal((await send()).status, 202);
   assert.equal((await send()).status, 409);
   assert.equal((await settled(worker, "api")).status, "in_transit");
-  const [summary] = worker.list();
+  const [summary] = await worker.list();
   assert.equal(summary.status, "in_transit");
   assert.equal(summary.phase.id, 6);
   assert.equal(summary.driver, "Alex");
@@ -83,19 +83,19 @@ test("restart resumes pending steps and preserves the offer and approval waits",
   const file = join(dir, "test.sqlite");
   const team = new Collaboration(shipmentBoard("memory"));
   let worker = new Worker(file, team, 1);
-  t.after(() => {
-    worker.close();
+  t.after(async () => {
+    await worker.close();
     rmSync(dir, { recursive: true, force: true });
   });
   const id = "restart";
-  worker.create(shipmentSchema.parse(example(id)));
-  worker.close();
+  await worker.create(shipmentSchema.parse(example(id)));
+  await worker.close();
   worker = new Worker(file, team, 1);
   const offer = await settled(worker, id);
-  worker.close();
+  await worker.close();
   worker = new Worker(file, team, 1);
-  assert.deepEqual(worker.get(id), offer);
-  worker.send(id, offer.version, {
+  assert.deepEqual(await worker.get(id), offer);
+  await worker.send(id, offer.version, {
     type: "driver",
     offerId: offer.offer!.offerId,
     driverId: "d1",
@@ -103,23 +103,23 @@ test("restart resumes pending steps and preserves the offer and approval waits",
     payCents: 120000,
   });
   const approval = await settled(worker, id);
-  worker.close();
+  await worker.close();
   worker = new Worker(file, team, 1);
-  const [summary] = worker.list();
+  const [summary] = await worker.list();
   assert.equal(summary.version, approval.version);
   assert.equal(summary.phase.id, 5);
   assert.equal(summary.outstanding[0].id, approval.exceptions.at(-1)?.id);
-  worker.send(id, approval.version, {
+  await worker.send(id, approval.version, {
     type: "decision",
     approved: true,
     by: "Alex",
     resolutionId: "keep",
     exceptionId: approval.exceptions.at(-1)!.id,
   });
-  worker.close();
+  await worker.close();
   worker = new Worker(file, team, 1);
   assert.equal((await settled(worker, id)).dispatch?.authorizedBy, "Alex");
-  assert.deepEqual(worker.list()[0].outstanding, []);
+  assert.deepEqual((await worker.list())[0].outstanding, []);
 });
 
 test("TMS imports, driver instructions and dispatch use the bridge, retries retain the operation key", async (t) => {
@@ -142,17 +142,17 @@ test("TMS imports, driver instructions and dispatch use the bridge, retries reta
     return new Response(null, { status: 204 });
   });
   const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")), 1, tms);
-  t.after(() => worker.close());
+  t.after(async () => await worker.close());
   const app = api(worker);
   assert.equal((await app.request("/imports/tms", post({}))).status, 202);
   const failure = await settled(worker, "tms");
   assert.equal(failure.status, "failed");
-  worker.send("tms", failure.version, { type: "retry" });
+  await worker.send("tms", failure.version, { type: "retry" });
   const offer = await settled(worker, "tms");
   assert.equal(offer.status, "awaiting_response");
   assert.equal(keys.length, 2);
   assert.ok(keys[0] && keys[0] === keys[1]);
-  worker.send("tms", offer.version, {
+  await worker.send("tms", offer.version, {
     type: "driver",
     offerId: offer.offer!.offerId,
     driverId: "d1",
@@ -163,13 +163,13 @@ test("TMS imports, driver instructions and dispatch use the bridge, retries reta
 
 test("live list starts empty and reports new shipments without exposing manifests", async (t) => {
   const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")), 1000);
-  t.after(() => worker.close());
+  t.after(async () => await worker.close());
   const app = api(worker);
   const response = await app.request("/live");
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
   t.after(() => reader.cancel());
   assert.match((await reader.read()).value!, /data: \[\]/);
-  worker.create(shipmentSchema.parse(example("new-shipment")));
+  await worker.create(shipmentSchema.parse(example("new-shipment")));
   const { value } = await reader.read();
   assert.match(value!, /event: workstreams/);
   assert.match(value!, /new-shipment/);
@@ -178,7 +178,7 @@ test("live list starts empty and reports new shipments without exposing manifest
 
 test("the local demo only accepts loopback hostnames for shipment reads and writes", async (t) => {
   const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")));
-  t.after(() => worker.close());
+  t.after(async () => await worker.close());
   const app = api(worker);
   assert.equal((await app.request("http://127.0.0.1:3100/workstreams")).status, 200);
   assert.equal((await app.request("http://untrusted.invalid/workstreams")).status, 403);
@@ -190,7 +190,7 @@ test("the local demo only accepts loopback hostnames for shipment reads and writ
     (await app.request("http://untrusted.invalid/workstreams", post(example()))).status,
     403,
   );
-  assert.deepEqual(worker.list(), []);
+  assert.deepEqual(await worker.list(), []);
 });
 
 test("client validates ID segments before fetch and retains valid detail routes", async (t) => {
@@ -246,13 +246,13 @@ for (const applied of [true, false]) {
         return new Response(null, { status: 204 });
       });
       let worker = new Worker(file, team, 1, tms);
-      t.after(() => {
-        worker.close();
+      t.after(async () => {
+        await worker.close();
         rmSync(dir, { recursive: true, force: true });
       });
       await worker.importShipment(id);
       const offer = await settled(worker, id);
-      worker.send(id, offer.version, {
+      await worker.send(id, offer.version, {
         type: "driver",
         offerId: offer.offer!.offerId,
         driverId: "d1",
@@ -263,8 +263,8 @@ for (const applied of [true, false]) {
       assert.ok(key);
       const now = Date.now() + 120 * 60000;
       t.mock.method(Date, "now", () => now);
-      worker.send(id, failure.version, { type: "retry" });
-      worker.close();
+      await worker.send(id, failure.version, { type: "retry" });
+      await worker.close();
       worker = new Worker(file, team, 1, tms);
       const result = await settled(worker, id);
       assert.equal(writes, 1);
@@ -302,10 +302,10 @@ test("expiry before first dispatch write replans without looking up an unseen ke
     return new Response(null, { status: 204 });
   });
   const worker = new Worker(":memory:", team, 1, tms);
-  t.after(() => worker.close());
+  t.after(async () => await worker.close());
   await worker.importShipment("unsent");
   const offer = await settled(worker, "unsent");
-  worker.send("unsent", offer.version, {
+  await worker.send("unsent", offer.version, {
     type: "driver",
     offerId: offer.offer!.offerId,
     driverId: "d1",
@@ -341,10 +341,10 @@ for (const lostAck of [false, true]) {
         return Response.json({ applied: true, appliedAt: lostAck ? start : now });
       });
       const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")), 1, tms);
-      t.after(() => worker.close());
+      t.after(async () => await worker.close());
       await worker.importShipment("timing");
       const offer = await settled(worker, "timing");
-      worker.send("timing", offer.version, {
+      await worker.send("timing", offer.version, {
         type: "driver",
         offerId: offer.offer!.offerId,
         driverId: "d1",
@@ -353,7 +353,7 @@ for (const lostAck of [false, true]) {
       const failed = await settled(worker, "timing");
       assert.equal(failed.status, "failed");
       now += 30 * 60000;
-      worker.send("timing", failed.version, { type: "retry" });
+      await worker.send("timing", failed.version, { type: "retry" });
       const dispatched = await settled(worker, "timing");
       assert.equal(dispatched.status, "in_transit");
       assert.equal(attempts.length, 2);
@@ -363,7 +363,7 @@ for (const lostAck of [false, true]) {
       assert.equal(dispatched.dispatch!.dutyEndsAt, start + 550 * 60000);
       assert.equal(dispatched.plan!.pickupAt, applied + 12 * 60000);
       assert.equal(dispatched.plan!.eta, applied + 486 * 60000);
-      worker.send("timing", dispatched.version, {
+      await worker.send("timing", dispatched.version, {
         type: "disruption",
         reason: "Diversion",
         expenseCents: 0,
@@ -400,10 +400,10 @@ async function dispatchWithSkew(
     return replay ? new Response(null, { status: 503 }) : receipt();
   });
   const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")), 1, tms);
-  t.after(() => worker.close());
+  t.after(async () => await worker.close());
   await worker.importShipment(id);
   const offer = await settled(worker, id);
-  worker.send(id, offer.version, {
+  await worker.send(id, offer.version, {
     type: "driver",
     offerId: offer.offer!.offerId,
     driverId: "d1",
@@ -413,7 +413,7 @@ async function dispatchWithSkew(
   if (replay) {
     assert.equal(result.status, "failed");
     now += 120 * 60000;
-    worker.send(id, result.version, { type: "retry" });
+    await worker.send(id, result.version, { type: "retry" });
     result = await settled(worker, id);
   }
   assert.equal(lookups, replay ? 1 : 0);
@@ -434,7 +434,7 @@ for (const replay of [false, true]) {
       assert.equal(result.dispatch!.scheduleStartAt, basis);
       assert.equal(result.plan!.pickupAt, basis + 12 * 60000);
       assert.equal(result.dispatch!.dutyEndsAt, start + 720 * 60000);
-      worker.send(id, result.version, {
+      await worker.send(id, result.version, {
         type: "deliver",
         dispatchId: result.dispatch!.id,
         proof: "POD",
@@ -452,15 +452,17 @@ test("a confirmed dispatch with excessive skew needs audited reconciliation, nev
   const { result, start, worker, id, dispatchCount } = await dispatchWithSkew(t, -5001);
   assert.equal(result.status, "needs_input");
   assert.equal(result.dispatch!.appliedAt, start - 5001);
-  assert.throws(() => worker.send(id, result.version, { type: "retry" }));
+  await assert.rejects(async () => await worker.send(id, result.version, { type: "retry" }));
   const correction = {
     type: "reconcile_dispatch" as const,
     appliedAt: start,
     by: "dispatcher",
     note: "Verified with gateway logs",
   };
-  assert.throws(() => worker.send(id, result.version, { ...correction, appliedAt: start - 1 }));
-  worker.send(id, result.version, correction);
+  await assert.rejects(
+    async () => await worker.send(id, result.version, { ...correction, appliedAt: start - 1 }),
+  );
+  await worker.send(id, result.version, correction);
   const verified = await settled(worker, id);
   assert.equal(verified.status, "in_transit");
   assert.equal(verified.dispatch!.scheduleStartAt, start);
@@ -478,15 +480,16 @@ test("a confirmed receipt past validUntil cannot extend the original deadline", 
   );
   assert.equal(result.status, "needs_input");
   assert.equal(result.dispatch!.validUntil, start + 78 * 60000);
-  assert.throws(() =>
-    worker.send(id, result.version, {
-      type: "reconcile_dispatch",
-      appliedAt: result.dispatch!.appliedAt!,
-      by: "operator",
-      note: "Late",
-    }),
+  await assert.rejects(
+    async () =>
+      await worker.send(id, result.version, {
+        type: "reconcile_dispatch",
+        appliedAt: result.dispatch!.appliedAt!,
+        by: "operator",
+        note: "Late",
+      }),
   );
-  worker.send(id, result.version, {
+  await worker.send(id, result.version, {
     type: "deliver",
     dispatchId: result.dispatch!.id,
     proof: "signed",
@@ -548,13 +551,13 @@ test("dispatch timing hold reaches Board, Factory and TMS with durable status-on
     return new Response(null, { status: 204 });
   });
   let worker = new Worker(file, team, 1, tms);
-  t.after(() => {
-    worker.close();
+  t.after(async () => {
+    await worker.close();
     rmSync(dir, { recursive: true, force: true });
   });
   await worker.importShipment(id);
   const offer = await settled(worker, id);
-  worker.send(id, offer.version, {
+  await worker.send(id, offer.version, {
     type: "driver",
     offerId: offer.offer!.offerId,
     driverId: "d1",
@@ -568,8 +571,8 @@ test("dispatch timing hold reaches Board, Factory and TMS with durable status-on
     m.text.includes(reason),
   );
   assert.equal(posted.length, 1);
-  worker.send(id, factoryFailure.version, { type: "retry" });
-  worker.close();
+  await worker.send(id, factoryFailure.version, { type: "retry" });
+  await worker.close();
   worker = new Worker(file, team, 1, tms);
   const failed = await settled(worker, id);
   assert.equal(failed.status, "failed");
@@ -581,8 +584,8 @@ test("dispatch timing hold reaches Board, Factory and TMS with durable status-on
   assert.equal(hold.dispatching, false);
   assert.equal(hold.exception.id, failed.exceptions.at(-1)!.id);
   assert.equal(hold.dispatch.appliedAt, failed.dispatch.appliedAt);
-  worker.send(id, failed.version, { type: "retry" });
-  worker.close();
+  await worker.send(id, failed.version, { type: "retry" });
+  await worker.close();
   worker = new Worker(file, team, 1, tms);
   const result = await settled(worker, id);
   assert.equal(result.status, "needs_input");
@@ -600,7 +603,7 @@ test("dispatch timing hold reaches Board, Factory and TMS with durable status-on
       .length,
     1,
   );
-  worker.send(id, result.version, {
+  await worker.send(id, result.version, {
     type: "reconcile_dispatch",
     appliedAt: result.dispatch!.at,
     by: "operator",
@@ -631,10 +634,10 @@ test("a worker clock rollback preserves the raw receipt and permits verification
     return new Response(null, { status: 204 });
   });
   const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")), 1, tms);
-  t.after(() => worker.close());
+  t.after(async () => await worker.close());
   await worker.importShipment(id);
   const offer = await settled(worker, id);
-  worker.send(id, offer.version, {
+  await worker.send(id, offer.version, {
     type: "driver",
     offerId: offer.offer!.offerId,
     driverId: "d1",
@@ -649,12 +652,16 @@ test("a worker clock rollback preserves the raw receipt and permits verification
     by: "dispatcher",
     note: "Confirmed against logs",
   };
-  assert.throws(() => worker.send(id, held.version, correction));
+  await assert.rejects(async () => await worker.send(id, held.version, correction));
   now = start + 1000;
-  assert.throws(() => worker.send(id, held.version, { ...correction, appliedAt: now + 1 }));
+  await assert.rejects(
+    async () => await worker.send(id, held.version, { ...correction, appliedAt: now + 1 }),
+  );
   now = held.dispatch!.validUntil + 1000;
-  assert.throws(() => worker.send(id, held.version, { ...correction, appliedAt: now }));
-  worker.send(id, held.version, correction);
+  await assert.rejects(
+    async () => await worker.send(id, held.version, { ...correction, appliedAt: now }),
+  );
+  await worker.send(id, held.version, correction);
   const verified = await settled(worker, id);
   assert.equal(verified.status, "in_transit");
   assert.equal(verified.dispatch!.receivedAt, start - 1);
@@ -667,8 +674,8 @@ test("replaying a Board operation only reuses unchanged reports", async (t) => {
   const board = shipmentBoard("memory");
   const team = new Collaboration(board);
   const worker = new Worker(":memory:", team, 1000);
-  t.after(() => worker.close());
-  const w = worker.create(shipmentSchema.parse(example("reports")));
+  t.after(async () => await worker.close());
+  const w = await worker.create(shipmentSchema.parse(example("reports")));
   const before = structuredClone(w);
   const original = await team.publish({ w, operationId: "original" }, 2, "scheduling", "ETA 10:00");
   before.version += 2;
@@ -681,7 +688,7 @@ test("replaying a Board operation only reuses unchanged reports", async (t) => {
   assert.equal(replayed, original);
   assert.deepEqual(before.activity, w.activity);
   const fresh = await team.publish(
-    { w: structuredClone(worker.get("reports")!), operationId: "original" },
+    { w: structuredClone((await worker.get("reports"))!), operationId: "original" },
     2,
     "scheduling",
     "ETA 10:01",
@@ -732,13 +739,13 @@ for (const interruption of [
       return new Response(null, { status: 204 });
     });
     const worker = new Worker(":memory:", team, 1, tms);
-    t.after(() => worker.close());
+    t.after(async () => await worker.close());
     await worker.importShipment(id);
     let result = await settled(worker, id);
     if (interruption === "Factory retry" || interruption === "TMS retry") {
       assert.equal(result.status, "failed");
       now += 120 * 60000;
-      worker.send(id, result.version, { type: "retry" });
+      await worker.send(id, result.version, { type: "retry" });
       result = await settled(worker, id);
     }
     assert.equal(result.status, "needs_input");
@@ -782,12 +789,12 @@ test("a lost Board acknowledgement followed by a different preferred driver refr
     return result;
   });
   const worker = new Worker(":memory:", team, 1);
-  t.after(() => worker.close());
-  worker.create(shipmentSchema.parse(input));
+  t.after(async () => await worker.close());
+  await worker.create(shipmentSchema.parse(input));
   const failed = await settled(worker, input.shipmentId);
   assert.equal(failed.status, "failed");
   now += 40 * 60000;
-  worker.send(input.shipmentId, failed.version, { type: "retry" });
+  await worker.send(input.shipmentId, failed.version, { type: "retry" });
   const result = await settled(worker, input.shipmentId);
   assert.equal(result.status, "awaiting_response");
   assert.equal(result.offer!.id, "d1");
@@ -830,19 +837,19 @@ test("a timed-out reservation cannot overwrite a newer planning hold after resta
       delayed.push({ key: request.headers.get("idempotency-key")!, update });
       throw new Error("Client timed out before gateway application");
     }
-    return apply(update);
+    return await apply(update);
   });
   let worker = new Worker(file, team, 1, tms);
-  t.after(() => {
-    worker.close();
+  t.after(async () => {
+    await worker.close();
     rmSync(dir, { recursive: true, force: true });
   });
   await worker.importShipment(id);
   const failed = await settled(worker, id);
   assert.equal(failed.status, "failed");
-  worker.close();
+  await worker.close();
   worker = new Worker(file, team, 1, tms);
-  worker.send(id, failed.version, { type: "retry" });
+  await worker.send(id, failed.version, { type: "retry" });
   const retried = await settled(worker, id);
   assert.equal(retried.status, "failed");
   assert.equal(delayed.length, 2);
@@ -852,16 +859,16 @@ test("a timed-out reservation cannot overwrite a newer planning hold after resta
   assert.deepEqual(reservation.plan!.reserved, [{ sku: "BOX", quantity: 120 }]);
 
   now += 11000;
-  worker.send(id, retried.version, { type: "retry" });
+  await worker.send(id, retried.version, { type: "retry" });
   const held = await settled(worker, id);
   assert.equal(held.status, "needs_input");
   assert.equal(held.exceptions.at(-1)?.phase, 2);
   assert.ok(gateway.sequence > reservation.sequence);
-  for (const { update } of delayed) assert.equal(apply(update).status, 409);
+  for (const { update } of delayed) assert.equal((await apply(update)).status, 409);
   assert.equal(gateway.status, "needs_input");
   assert.equal(gateway.plan, undefined);
-  assert.equal(worker.get(id)!.status, "needs_input");
-  assert.equal(worker.get(id)!.plan, undefined);
+  assert.equal((await worker.get(id))!.status, "needs_input");
+  assert.equal((await worker.get(id))!.plan, undefined);
 });
 
 test("restart resumes the same Factory investigation and applies the recommended quote once", async (t) => {
@@ -894,13 +901,13 @@ test("restart resumes the same Factory investigation and applies the recommended
     },
   });
   let worker = new Worker(file, team, 1);
-  t.after(() => {
-    worker.close();
+  t.after(async () => {
+    await worker.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  worker.create(shipmentSchema.parse(example(id)));
+  await worker.create(shipmentSchema.parse(example(id)));
   const offer = await settled(worker, id);
-  worker.send(id, offer.version, {
+  await worker.send(id, offer.version, {
     type: "disruption",
     driverDelay: true,
     reason: "Late",
@@ -918,8 +925,8 @@ test("restart resumes the same Factory investigation and applies the recommended
       }
     });
   });
-  const issue = worker.get(id)!.exceptions.at(-1)!;
-  worker.close();
+  const issue = (await worker.get(id))!.exceptions.at(-1)!;
+  await worker.close();
   pending = false;
   worker = new Worker(file, team, 1);
   const result = await settled(worker, id);
@@ -933,19 +940,19 @@ test("restart resumes the same Factory investigation and applies the recommended
     exceptionId: issue.id,
     resolutionId: result.exceptions.at(-1)!.investigation!.recommendedId!,
   } as const;
-  worker.send(id, result.version, decision);
+  await worker.send(id, result.version, decision);
   const updated = await settled(worker, id);
   assert.equal(updated.status, "awaiting_response");
   assert.equal(updated.expenseCents, 14000);
   assert.equal(updated.delayMinutes, 15);
-  assert.throws(() => worker.send(id, updated.version, decision));
+  await assert.rejects(async () => await worker.send(id, updated.version, decision));
 });
 
 test("replaying an acknowledged Board delay cannot add the incident twice", async (t) => {
   const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")), 1);
-  t.after(() => worker.close());
+  t.after(async () => await worker.close());
   const id = "duplicate-delay";
-  worker.create(shipmentSchema.parse(example(id)));
+  await worker.create(shipmentSchema.parse(example(id)));
   const offered = await settled(worker, id);
   const event = {
     type: "disruption",
@@ -954,9 +961,9 @@ test("replaying an acknowledged Board delay cannot add the incident twice", asyn
     delayMinutes: 10,
     expenseCents: 500,
   } as const;
-  worker.send(id, offered.version, event);
+  await worker.send(id, offered.version, event);
   const updated = await settled(worker, id);
-  const replay = worker.send(id, updated.version, event)!;
+  const replay = (await worker.send(id, updated.version, event))!;
   assert.equal(replay.version, updated.version);
   assert.equal(replay.delayMinutes, 10);
   assert.equal(replay.expenseCents, 500);
@@ -975,8 +982,8 @@ test(
       app.fetch(new Request(input, init)),
     );
     const order = { ...demoShipment(), items: [{ sku: "ELEC-SPK-02", quantity: 500 }] };
-    const first = createShipment(order, "test");
-    const second = createShipment(order, "test");
+    const first = await createShipment(order, "test");
+    const second = await createShipment(order, "test");
     let entered!: () => void;
     let release!: () => void;
     const waiting = new Promise<void>((resolve) => {
@@ -1004,10 +1011,10 @@ test(
       },
     });
     const worker = new Worker(":memory:", team, 1, tms);
-    t.after(() => {
+    t.after(async () => {
       release();
-      worker.close();
-      closeDb();
+      await worker.close();
+      await closeDb();
     });
     await worker.importShipment(first);
     await waiting;
@@ -1020,8 +1027,8 @@ test(
     assert.match(held.exceptions.at(-1)!.reason, /Insufficient available stock/);
     assert.equal(held.offer, undefined);
     assert.equal(held.plan, undefined);
-    assert.equal(shipment(first)!.reserved, null);
-    assert.deepEqual(JSON.parse(shipment(second)!.reserved!), order.items);
+    assert.equal((await shipment(first))!.reserved, null);
+    assert.deepEqual(JSON.parse((await shipment(second))!.reserved!), order.items);
   },
 );
 
@@ -1031,25 +1038,25 @@ test("a revision replay after restart preserves the new driver offer", async (t)
   const file = join(dir, "worker.sqlite");
   const team = new Collaboration(shipmentBoard("memory"));
   let worker = new Worker(file, team, 1);
-  t.after(() => {
-    worker.close();
+  t.after(async () => {
+    await worker.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  worker.create(shipmentSchema.parse(example(id)));
+  await worker.create(shipmentSchema.parse(example(id)));
   const initial = await settled(worker, id);
   const event = {
     type: "revise",
     sourceEventId: "evt-destination",
     manifest: { ...initial.manifest, drivers: initial.manifest.drivers.slice(1) },
   } as const;
-  const accepted = worker.send(id, initial.version, event)!;
-  assert.equal(worker.send(id, initial.version, event)?.version, accepted.version);
+  const accepted = (await worker.send(id, initial.version, event))!;
+  assert.equal((await worker.send(id, initial.version, event))?.version, accepted.version);
   const updated = await settled(worker, id);
   assert.equal(updated.offer?.id, "d2");
-  worker.close();
+  await worker.close();
   worker = new Worker(file, team, 1);
-  assert.deepEqual(worker.send(id, updated.version, event), updated);
-  assert.deepEqual(worker.send(id, initial.version, event), updated);
+  assert.deepEqual(await worker.send(id, updated.version, event), updated);
+  assert.deepEqual(await worker.send(id, initial.version, event), updated);
 });
 
 test("delivery during a held trip revision closes both exceptions and retains the original manifest", async (t) => {
@@ -1080,10 +1087,10 @@ test("delivery during a held trip revision closes both exceptions and retains th
       if (dispatching) return { appliedAt: w.dispatch!.at };
     },
   });
-  t.after(() => worker.close());
+  t.after(async () => await worker.close());
   await worker.importShipment(id);
   const offer = await settled(worker, id);
-  worker.send(id, offer.version, {
+  await worker.send(id, offer.version, {
     type: "driver",
     offerId: offer.offer!.offerId,
     driverId: "d1",
@@ -1091,7 +1098,7 @@ test("delivery during a held trip revision closes both exceptions and retains th
   });
   const transit = await settled(worker, id, 10000);
   assert.equal(transit.status, "in_transit");
-  worker.send(id, transit.version, {
+  await worker.send(id, transit.version, {
     type: "disruption",
     delayMinutes: 600,
     expenseCents: 0,
@@ -1110,9 +1117,9 @@ test("delivery during a held trip revision closes both exceptions and retains th
       }
     });
   });
-  worker.send(id, held.version, { type: "revise", manifest: revision });
+  await worker.send(id, held.version, { type: "revise", manifest: revision });
   await pending;
-  worker.send(id, worker.get(id)!.version, {
+  await worker.send(id, (await worker.get(id))!.version, {
     type: "deliver",
     dispatchId: transit.dispatch!.id,
     proof: "POD",
@@ -1128,7 +1135,7 @@ test("delivery during a held trip revision closes both exceptions and retains th
     assert.equal(issue.status, "superseded");
     assert.equal(issue.resolvedAt, closed.delivery!.deliveredAt);
   }
-  assert.deepEqual(worker.list()[0].outstanding, []);
+  assert.deepEqual((await worker.list())[0].outstanding, []);
   assert.equal(last?.status, "closed");
   assert.equal(last?.exceptions.at(-1)?.status, "superseded");
 });

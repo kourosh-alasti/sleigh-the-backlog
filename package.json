@@ -10,7 +10,11 @@
     "start": "pnpm --filter @sleigh/web start",
     "typecheck": "turbo run typecheck",
     "test": "pnpm --filter @sleigh/worker --filter @sleigh/web --filter @sleigh/tms test",
-    "demo": "pnpm --filter @sleigh/web demo"
+    "demo": "pnpm --filter @sleigh/web demo",
+    "dev:vercel": "vercel dev",
+    "db:migrate": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/migrate-services.mjs",
+    "db:seed": "SLEIGH_POSTGRES=1 pnpm --filter @sleigh/tms seed",
+    "test:vercel": "pnpm --filter @sleigh/worker exec node --test test/vercel.test.ts"
   },
   "dependencies": {
     "@neon/config": "^1.14.20",
@@ -21,6 +25,9 @@
     "oxlint": "1.97.0",
     "turbo": "2.11.14",
     "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": "24.x"
   },
   "packageManager": "pnpm@11.29.0"
 }

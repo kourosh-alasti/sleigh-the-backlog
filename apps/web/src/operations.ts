@@ -26,7 +26,9 @@ export function operations(
   access = accessFor,
 ) {
   const app = new Hono<{ Variables: { operator: Access } }>();
-  const root = fileURLToPath(new URL("../dist/public/", import.meta.url));
+  const root = fileURLToPath(
+    new URL(import.meta.url.endsWith(".ts") ? "../dist/public/" : "./public/", import.meta.url),
+  );
   app.get(
     "/assets/*",
     serveStatic({ root, rewriteRequestPath: (path) => path.split("/assets/").at(-1)! }),
