@@ -8,7 +8,7 @@ import { api } from "../src/api.ts";
 import { shipmentBoard, Collaboration } from "../src/collaboration.ts";
 import { example } from "../src/example.ts";
 import { Worker } from "../src/worker.ts";
-import { httpTms, tmsGatewayUrl } from "../src/tms.ts";
+import { deploymentOrigin, httpTms, tmsGatewayUrl } from "../src/tms.ts";
 
 async function settled(worker: Worker, id: string, timeout = 3000): Promise<Workstream> {
   const w = (await worker.get(id))!;
@@ -1164,6 +1164,16 @@ test("concurrent SQLite commands cannot overwrite an acknowledged event", async 
   const completed = await settled(worker, id);
   assert.deepEqual(completed.acceptedEventIds, [events[accepted].sourceEventId]);
   assert.equal(completed.delayMinutes, events[accepted].delayMinutes);
+});
+
+test("the deployment host becomes a full origin for reaching TMS", () => {
+  assert.equal(deploymentOrigin(undefined), undefined);
+  assert.equal(deploymentOrigin("sleigh-abc123.vercel.app"), "https://sleigh-abc123.vercel.app");
+  assert.equal(deploymentOrigin("localhost:3000"), "http://localhost:3000");
+  assert.equal(
+    tmsGatewayUrl(deploymentOrigin("sleigh-abc123.vercel.app")!, true),
+    "https://sleigh-abc123.vercel.app/tms/api/",
+  );
 });
 
 test("bound TMS URLs add hosted routes while standalone gateway paths stay intact", () => {

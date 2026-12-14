@@ -29,14 +29,6 @@
     "worker": {
       "root": "apps/worker",
       "buildCommand": "pnpm run build",
-      "bindings": [
-        {
-          "type": "service",
-          "service": "tms",
-          "format": "url",
-          "env": "TMS_URL"
-        }
-      ],
       "entrypoint": "src/main.ts",
       "framework": "hono",
       "functions": {
