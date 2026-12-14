@@ -1,8 +1,8 @@
-import { fileURLToPath } from "node:url";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { html } from "hono/html";
 import { bodyLimit } from "hono/body-limit";
+import { assets } from "./assets.ts";
 import { commandSchema, shipmentSchema, WorkerError, type workerClient } from "@sleigh/workstreams";
 
 type Access = { id: string; name: string; canAct: boolean; demo?: boolean };
@@ -26,12 +26,9 @@ export function operations(
   access = accessFor,
 ) {
   const app = new Hono<{ Variables: { operator: Access } }>();
-  const root = fileURLToPath(
-    new URL(import.meta.url.endsWith(".ts") ? "../dist/public/" : "./public/", import.meta.url),
-  );
   app.get(
     "/assets/*",
-    serveStatic({ root, rewriteRequestPath: (path) => path.split("/assets/").at(-1)! }),
+    serveStatic({ root: assets, rewriteRequestPath: (path) => path.split("/assets/").at(-1)! }),
   );
   app.use("*", async (c, next) => {
     c.header("Cache-Control", "private, no-store");

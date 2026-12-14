@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import { workerClient } from "@sleigh/workstreams";
+import { assets } from "./assets.ts";
 import { demoAccount } from "./demo-account.ts";
 import { accessFor, operations } from "./operations.ts";
 import { Hono } from "hono";
@@ -188,8 +190,7 @@ app.get("/profile/live", async (c) => {
 
 app.get("/client.js", async (c) => {
   c.header("Content-Type", "text/javascript; charset=utf-8");
-  const asset = import.meta.url.endsWith(".ts") ? "./client.ts" : "./client.js";
-  return c.body(await readFile(new URL(asset, import.meta.url), "utf8"));
+  return c.body(await readFile(join(assets, "client.js"), "utf8"));
 });
 
 app.onError((error, c) => {

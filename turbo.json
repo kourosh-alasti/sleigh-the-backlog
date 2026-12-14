@@ -4,8 +4,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", "public/**"],
-      "env": ["VERCEL"]
+      "outputs": ["dist/**"]
     },
     "dev": {
       "cache": false,
