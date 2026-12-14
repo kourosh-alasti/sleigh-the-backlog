@@ -13,7 +13,21 @@
         }
       ],
       "entrypoint": "src/app.ts",
+      "framework": "hono"
+    },
+    "tms-events": {
+      "root": "apps/tms",
+      "buildCommand": "pnpm run build:vercel",
+      "entrypoint": "api/events.ts",
       "framework": "hono",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "worker",
+          "format": "url",
+          "env": "WORKER_URL"
+        }
+      ],
       "functions": {
         "api/events.ts": {
           "triggers": [
@@ -30,6 +44,12 @@
       "root": "apps/worker",
       "buildCommand": "pnpm run build:vercel",
       "entrypoint": "src/main.ts",
+      "framework": "hono"
+    },
+    "shipment-steps": {
+      "root": "apps/worker",
+      "buildCommand": "pnpm run build:vercel",
+      "entrypoint": "api/steps.ts",
       "framework": "hono",
       "functions": {
         "api/steps.ts": {

@@ -1,7 +1,7 @@
 {
   "name": "sleigh-the-backlog",
-  "type": "module",
   "private": true,
+  "type": "module",
   "scripts": {
     "build": "turbo run build",
     "dev": "turbo run dev",
@@ -15,7 +15,8 @@
     "dev:vercel": "vercel dev",
     "db:migrate": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/migrate-services.mjs",
     "db:seed": "SLEIGH_POSTGRES=1 pnpm --filter @sleigh/tms seed",
-    "test:vercel": "pnpm --filter @sleigh/worker exec node --test test/vercel.test.ts"
+    "test:vercel": "pnpm --filter @sleigh/worker exec node --test test/vercel.test.ts",
+    "test:vercel-build": "node scripts/check-vercel-build.mjs"
   },
   "dependencies": {
     "@neon/config": "^1.14.20",

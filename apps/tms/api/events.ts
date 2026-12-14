@@ -1,11 +1,12 @@
 import { QueueClient } from "@vercel/queue";
+import { Hono } from "hono";
 import { deliver } from "../src/bridge.ts";
 import { get, run, transaction, type EventRow } from "../src/db.ts";
 import { postEvent, team } from "../src/board.ts";
 import type { TmsEvent } from "../src/events.ts";
 
 const queue = new QueueClient();
-export default queue.handleNodeCallback<{ id: string }>(
+const consume = queue.handleCallback<{ id: string }>(
   async ({ id }, { deliveryCount }) => {
     // One line per first delivery shows in the Vercel logs that the queue
     // reached this function at all.
@@ -47,3 +48,6 @@ export default queue.handleNodeCallback<{ id: string }>(
     },
   },
 );
+
+// Deploy this consumer as its own private Hono service entrypoint.
+export default new Hono().post("/*", (c) => consume(c.req.raw));

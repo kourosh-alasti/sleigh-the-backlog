@@ -8,7 +8,7 @@ import { api } from "../src/api.ts";
 import { shipmentBoard, Collaboration } from "../src/collaboration.ts";
 import { example } from "../src/example.ts";
 import { Worker } from "../src/worker.ts";
-import { deploymentOrigin, httpTms, tmsGatewayUrl } from "../src/tms.ts";
+import { deploymentOrigin, httpTms, tmsGatewayUrl, tmsServiceOrigin } from "../src/tms.ts";
 
 async function settled(worker: Worker, id: string, timeout = 3000): Promise<Workstream> {
   const w = (await worker.get(id))!;
@@ -1190,5 +1190,28 @@ test("bound TMS URLs add hosted routes while standalone gateway paths stay intac
   assert.equal(
     tmsGatewayUrl("https://internal.example/service/", true),
     "https://internal.example/service/tms/api/",
+  );
+});
+
+test("production TMS requests use the public origin instead of a protected deployment URL", () => {
+  const env = {
+    VERCEL_ENV: "production",
+    VERCEL_URL: "protected-deployment.vercel.app",
+    VERCEL_PROJECT_PRODUCTION_URL: "sleigh.vercel.app",
+    APP_ORIGIN: "https://sleigh.example",
+  };
+  assert.equal(tmsServiceOrigin(env, true), "https://sleigh.example");
+  assert.equal(
+    tmsServiceOrigin({ ...env, APP_ORIGIN: undefined }, true),
+    "https://sleigh.vercel.app",
+  );
+  assert.equal(
+    tmsServiceOrigin({ ...env, VERCEL_ENV: "preview" }, true),
+    "https://protected-deployment.vercel.app",
+  );
+  assert.equal(tmsServiceOrigin(env, false), undefined);
+  assert.equal(
+    tmsServiceOrigin({ ...env, TMS_URL: "http://localhost:3200/api" }, false),
+    "http://localhost:3200/api",
   );
 });

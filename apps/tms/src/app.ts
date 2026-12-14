@@ -20,7 +20,7 @@ import {
 } from "./db.ts";
 import { isEventType } from "./events.ts";
 import { gateway } from "./gateway.ts";
-import { createAndNotify, fire } from "./simulate.ts";
+import { createAndNotify, fire, retryPendingEvents } from "./simulate.ts";
 import * as views from "./views.ts";
 
 const port = Number(process.env.TMS_PORT ?? 3200);
@@ -224,6 +224,12 @@ app.post("/simulator/demo", async (c) => {
   const id = await createAndNotify(demoShipment(), "dispatcher");
   return c.redirect(tmsPath("/shipments/" + id), 303);
 });
+
+if (serverless)
+  app.post("/simulator/retry", async (c) => {
+    await retryPendingEvents();
+    return c.redirect(tmsPath("/simulator"), 303);
+  });
 
 app.post("/simulator/reset", async (c) => {
   await resetData();

@@ -23,7 +23,7 @@ Set `WORKER_URL` (default `http://127.0.0.1:3100`) and the same `WORKER_TOKEN` a
 
 ## Deploy on Vercel
 
-See [the deployment guide](VERCEL.md) for the three-service project, runtime bindings, Postgres migration, queue subscribers, required environment variables, and `vercel dev` workflow.
+See [the deployment guide](VERCEL.md) for the service configuration, runtime bindings, Postgres migration, queue subscribers, required environment variables, and `vercel dev` workflow.
 
 ## Run locally
 
