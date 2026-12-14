@@ -174,7 +174,7 @@ test("approval and rejection restore the interrupted wait without applying a rej
   assert.equal(w.expenseCents, 10000);
 });
 
-test("Factory SDK opens one session, correlates review and routes HOLD to a human", async () => {
+test("Legacy Factory adapter opens one session, correlates review and routes HOLD to a human", async () => {
   const requests: Request[] = [];
   let key = "";
   let investigation = "";
@@ -217,6 +217,7 @@ test("Factory SDK opens one session, correlates review and routes HOLD to a huma
       ],
     });
   });
+  delete factory.specialist;
   const { drive, w, decision } = setup(
     example(),
     new Collaboration(shipmentBoard("memory"), factory),

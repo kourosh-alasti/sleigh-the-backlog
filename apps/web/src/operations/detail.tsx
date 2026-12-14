@@ -32,6 +32,7 @@ import {
   canAct,
   city,
   date,
+  duration,
   Empty,
   money,
   Notice,
@@ -51,13 +52,6 @@ function Marker({ state }: { state: string }) {
   if (state === "running" || state === "awaiting_response")
     return <CircleDashed className="running" />;
   return <CirclePause className="warning" />;
-}
-function duration(ms: number) {
-  const seconds = Math.floor(ms / 1000);
-  if (seconds < 1) return ms + " ms";
-  if (seconds < 60) return seconds + "s";
-  if (seconds < 3600) return Math.floor(seconds / 60) + "m " + (seconds % 60) + "s";
-  return Math.floor(seconds / 3600) + "h " + (Math.floor(seconds / 60) % 60) + "m";
 }
 function Timeline({ w }: { w: Workstream }) {
   const [now, tick] = useState(Date.now);

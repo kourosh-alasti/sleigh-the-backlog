@@ -4,7 +4,7 @@ import { finish, record } from "./timeline.ts";
 
 const minute = 60_000;
 const timestamp = (value?: string) => Date.parse(value ?? "");
-const travel = (miles: number, mph: number) => Math.ceil((60 * miles) / mph);
+export const travel = (miles: number, mph: number) => Math.ceil((60 * miles) / mph);
 
 export function intake(w: Workstream) {
   const m = w.manifest;
@@ -40,7 +40,7 @@ export function intake(w: Workstream) {
   return issues;
 }
 
-function freight(m: Manifest) {
+export function freight(m: Manifest) {
   let pallets = 0,
     weightLb = 0,
     volumeFt3 = 0;

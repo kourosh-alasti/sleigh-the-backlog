@@ -99,7 +99,26 @@ export interface Activity {
   result: string;
   boardId?: string;
 }
+export interface ExecutionEntry {
+  id: string;
+  inquiryId: string;
+  phase: PhaseId;
+  agent: string;
+  kind: "delegation" | "question" | "answer" | "tool" | "finding" | "proposal" | "recommendation";
+  status: "running" | "completed" | "failed";
+  startedAt: number;
+  endedAt?: number;
+  target?: string;
+  parentId?: string;
+  tool?: string;
+  input?: unknown;
+  output?: unknown;
+  summary: string;
+  boardId?: string;
+  error?: string;
+}
 export interface Workstream extends Shipment {
+  execution?: ExecutionEntry[];
   acceptedEventIds?: string[];
   source: "snapshot" | "tms";
   version: number;
