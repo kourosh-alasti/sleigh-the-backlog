@@ -111,6 +111,10 @@ export function accept(run: Run, event: Action) {
       if (run.step !== "launch") throw new Conflict("Cannot replace an active Factory session");
       w.factory = { sessionId: event.factorySessionId };
       run.step = "intake";
+    } else if (run.step === "launch") {
+      // An explicit operator retry follows reconciliation of the uncertain
+      // launch. Automatic queue redelivery must keep the original flag.
+      delete run.launchAttempted;
     }
     delete w.error;
     w.status = "running";

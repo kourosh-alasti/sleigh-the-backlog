@@ -1,3 +1,4 @@
+import { tmsPath, prefix } from "./paths.ts";
 import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import { all, followUpMinutes, get, lane, lines, shipment } from "./db.ts";
@@ -100,14 +101,14 @@ export function layout(path: string, title: string, meta: string, content: Marku
         <style>
           ${raw(styles)}
         </style>
-        <script src="/client.js" defer></script>
+        <script src="${prefix}/client.js" defer></script>
       </head>
       <body>
         <aside>
           <h1>Meridian TMS <small>Transportation management</small></h1>
           ${nav.map(
             ([href, label]) =>
-              html`<a href="${href}" class="${path === href ? "on" : ""}">${label}</a>`,
+              html`<a href="${tmsPath(href)}" class="${path === href ? "on" : ""}">${label}</a>`,
           )}
         </aside>
         <div>
@@ -139,16 +140,17 @@ const empty = (columns: number, text: string) =>
     <td colspan="${columns}" class="note">${text}</td>
   </tr>`;
 
-const customers = () => all<Customer>("SELECT * FROM customers ORDER BY name");
-const drivers = () => all<Driver>("SELECT * FROM drivers ORDER BY name");
-const customerName = (id: string) => customers().find((c) => c.id === id)?.name ?? id;
-const driverName = (id: string | null) => drivers().find((d) => d.id === id)?.name ?? "Unassigned";
+const customers = async () => await all<Customer>("SELECT * FROM customers ORDER BY name");
+const drivers = async () => await all<Driver>("SELECT * FROM drivers ORDER BY name");
+const customerName = async (id: string) => (await customers()).find((c) => c.id === id)?.name ?? id;
+const driverName = async (id: string | null) =>
+  (await drivers()).find((d) => d.id === id)?.name ?? "Unassigned";
 const cargo = (s: ShipmentRow) =>
   lines(s)
     .map((line) => `${line.quantity} × ${line.sku}`)
     .join(", ");
 
-function shipmentTable(rows: ShipmentRow[]) {
+async function shipmentTable(rows: ShipmentRow[]) {
   return html`<table>
     <tr>
       <th>Shipment</th>
@@ -163,19 +165,21 @@ function shipmentTable(rows: ShipmentRow[]) {
     </tr>
     ${
       rows.length
-        ? rows.map(
-            (s) =>
-              html`<tr>
-                <td><a href="/shipments/${s.id}">${s.id}</a></td>
-                <td>${customerName(s.customer_id)}</td>
-                <td>${s.origin} → ${s.destination}</td>
-                <td>${cargo(s)}</td>
-                <td class="num">${s.declared_pallets}</td>
-                <td class="num">${money(s.rate_cents)}</td>
-                <td>${driverName(s.driver_id)}</td>
-                <td>${dateTime(s.deliver_to)}</td>
-                <td>${tag(s.status)}</td>
-              </tr>`,
+        ? await Promise.all(
+            rows.map(
+              async (s) =>
+                html`<tr>
+                  <td><a href="${prefix}/shipments/${s.id}">${s.id}</a></td>
+                  <td>${await customerName(s.customer_id)}</td>
+                  <td>${s.origin} → ${s.destination}</td>
+                  <td>${cargo(s)}</td>
+                  <td class="num">${s.declared_pallets}</td>
+                  <td class="num">${money(s.rate_cents)}</td>
+                  <td>${await driverName(s.driver_id)}</td>
+                  <td>${dateTime(s.deliver_to)}</td>
+                  <td>${tag(s.status)}</td>
+                </tr>`,
+            ),
           )
         : empty(9, "No shipments")
     }
@@ -199,7 +203,7 @@ function eventLog(rows: EventRow[]) {
               html`<tr>
                 <td>${clock(e.at)}</td>
                 <td><code>${e.type}</code></td>
-                <td><a href="/shipments/${e.shipment_id}">${e.shipment_id}</a></td>
+                <td><a href="${prefix}/shipments/${e.shipment_id}">${e.shipment_id}</a></td>
                 <td>
                   ${
                     Object.entries(JSON.parse(e.data) as Record<string, unknown>)
@@ -222,33 +226,33 @@ function eventLog(rows: EventRow[]) {
   </table>`;
 }
 
-const recentEvents = (limit: number, shipmentId?: string) =>
+const recentEvents = async (limit: number, shipmentId?: string) =>
   shipmentId
-    ? all<EventRow>(
+    ? await all<EventRow>(
         "SELECT * FROM events WHERE shipment_id = ? ORDER BY at DESC LIMIT ?",
         shipmentId,
         limit,
       )
-    : all<EventRow>("SELECT * FROM events ORDER BY at DESC LIMIT ?", limit);
+    : await all<EventRow>("SELECT * FROM events ORDER BY at DESC LIMIT ?", limit);
 
-export function dashboard(status: string) {
-  const rows = all<ShipmentRow>("SELECT * FROM shipments ORDER BY created_at DESC");
+export async function dashboard(status: string) {
+  const rows = await all<ShipmentRow>("SELECT * FROM shipments ORDER BY created_at DESC");
   const count = (test: (s: ShipmentRow) => boolean) => rows.filter(test).length;
   const tiles = [
     ["Open shipments", count((s) => s.status !== "Delivered")],
     ["In transit", count((s) => s.status === "In transit")],
     ["Needs attention", count((s) => /hold|approval|error/i.test(s.status))],
     ["Delivered", count((s) => s.status === "Delivered")],
-    ["Available drivers", drivers().filter((d) => d.available).length],
+    ["Available drivers", (await drivers()).filter((d) => d.available).length],
   ];
-  const history = all<HistoryRow>("SELECT * FROM history ORDER BY id DESC LIMIT 12");
+  const history = await all<HistoryRow>("SELECT * FROM history ORDER BY id DESC LIMIT 12");
   return layout("/", "Dashboard", status, [
     html`<div class="tiles">
       ${tiles.map(([label, value]) => html`<div class="tile"><b>${value}</b>${label}</div>`)}
     </div>`,
-    section("Open shipments", shipmentTable(rows.filter((s) => s.status !== "Delivered"))),
+    section("Open shipments", await shipmentTable(rows.filter((s) => s.status !== "Delivered"))),
     html`<div class="cols">
-      ${section("Recent events sent to Vercel Board", eventLog(recentEvents(8)))}
+      ${section("Recent events sent to Vercel Board", eventLog(await recentEvents(8)))}
       ${section("Recent activity", historyTable(history, true))}
     </div>`,
   ]);
@@ -268,7 +272,7 @@ function historyTable(rows: HistoryRow[], withShipment = false) {
             (h) =>
               html`<tr>
                 <td style="white-space:nowrap">${dateTime(h.at)}</td>
-                ${withShipment ? html`<td><a href="/shipments/${h.shipment_id}">${h.shipment_id}</a></td>` : ""}
+                ${withShipment ? html`<td><a href="${prefix}/shipments/${h.shipment_id}">${h.shipment_id}</a></td>` : ""}
                 <td>${tag(h.actor)}</td>
                 <td>${h.summary}</td>
               </tr>`,
@@ -278,14 +282,16 @@ function historyTable(rows: HistoryRow[], withShipment = false) {
   </table>`;
 }
 
-export function shipmentsPage(status: string) {
+export async function shipmentsPage(status: string) {
   return layout("/shipments", "Shipments", status, [
     html`<p>
-      <a href="/shipments/new"><button>New shipment</button></a>
+      <a href="${prefix}/shipments/new"><button>New shipment</button></a>
     </p>`,
     section(
       "All shipments",
-      shipmentTable(all<ShipmentRow>("SELECT * FROM shipments ORDER BY created_at DESC")),
+      await shipmentTable(
+        await all<ShipmentRow>("SELECT * FROM shipments ORDER BY created_at DESC"),
+      ),
     ),
   ]);
 }
@@ -295,7 +301,7 @@ const local = (iso: string) => {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 };
 
-export function newShipmentPage(
+export async function newShipmentPage(
   status: string,
   draft: Omit<
     ShipmentRow,
@@ -303,10 +309,10 @@ export function newShipmentPage(
   > & { items: { sku: string; quantity: number }[] },
   error?: string,
 ) {
-  const cities = all<{ city: string }>("SELECT city FROM locations ORDER BY city").map(
+  const cities = (await all<{ city: string }>("SELECT city FROM locations ORDER BY city")).map(
     (r) => r.city,
   );
-  const stock = all<Stock>("SELECT * FROM inventory ORDER BY sku");
+  const stock = await all<Stock>("SELECT * FROM inventory ORDER BY sku");
   const select = (name: string, label: string, options: [string, string][], value: string | null) =>
     html`<label
       ><span>${label}</span>
@@ -322,11 +328,11 @@ export function newShipmentPage(
     error ? html`<div class="warnbox">${error}</div>` : "",
     section(
       "Shipment details",
-      html`<form method="post" action="/shipments" class="stack">
+      html`<form method="post" action="${prefix}/shipments" class="stack">
         ${select(
           "customer_id",
           "Customer",
-          customers().map((c) => [c.id, c.name]),
+          (await customers()).map((c) => [c.id, c.name]),
           draft.customer_id,
         )}
         ${select(
@@ -364,7 +370,7 @@ export function newShipmentPage(
         ${select(
           "driver_id",
           "Assigned driver",
-          drivers().map((d) => [d.id, `${d.name} (${d.vehicle_id})`]),
+          (await drivers()).map((d) => [d.id, `${d.name} (${d.vehicle_id})`]),
           draft.driver_id,
         )}
         ${input("pickup_from", "Pickup from", "datetime-local", local(draft.pickup_from))}
@@ -383,12 +389,10 @@ export function newShipmentPage(
   ]);
 }
 
-function fieldInput(field: Field, s: ShipmentRow) {
+async function fieldInput(field: Field, s: ShipmentRow) {
   if (field.kind === "destination") {
-    const options = all<Lane>(
-      "SELECT * FROM lanes WHERE origin = ? OR destination = ?",
-      s.origin,
-      s.origin,
+    const options = (
+      await all<Lane>("SELECT * FROM lanes WHERE origin = ? OR destination = ?", s.origin, s.origin)
     )
       .map((l) => (l.origin === s.origin ? l.destination : l.origin))
       .filter((city) => city !== s.destination);
@@ -406,7 +410,7 @@ function fieldInput(field: Field, s: ShipmentRow) {
 }
 
 // One row per event type, each with its own inputs and a button that emits it.
-export function eventPanel(s: ShipmentRow, returnTo: string) {
+export async function eventPanel(s: ShipmentRow, returnTo: string) {
   const current = platform(s);
   return html`<table>
     <tr>
@@ -415,35 +419,41 @@ export function eventPanel(s: ShipmentRow, returnTo: string) {
       <th>Details</th>
       <th></th>
     </tr>
-    ${Object.entries(eventTypes)
-      .filter(([type]) => type !== "message.received")
-      .map(
-        ([type, definition]) =>
-          html`<tr>
-            <td><code>${type}</code></td>
-            <td>${definition.summary}</td>
-            <td colspan="2">
-              <form method="post" action="/simulator/fire" class="inline">
-                <input type="hidden" name="shipmentId" value="${s.id}" />
-                <input type="hidden" name="type" value="${type}" />
-                ${type.startsWith("driver.") ? html`<input type="hidden" name="driverId" value="${eventDriver(s) ?? ""}" />` : ""}
-                ${type.startsWith("driver.") ? html`<input type="hidden" name="offerId" value="${current?.offer?.offerId ?? current?.assignment?.offerId ?? ""}" />` : ""}
-                ${type === "shipment.delivered" || type === "driver.delayed" ? html`<input type="hidden" name="dispatchId" value="${current?.dispatch?.id ?? ""}" />` : ""}
-                <input type="hidden" name="returnTo" value="${returnTo}" />
-                ${(definition.fields as Field[]).map(
-                  (field) =>
-                    html`<label><span>${field.label}</span>${fieldInput(field, s)}</label>`,
-                )}
-                <button
-                  style="margin-left:auto"
-                  ${type === "shipment.delivered" && (!current?.dispatch?.id || current.delivery) ? "disabled" : ""}
-                >
-                  Emit
-                </button>
-              </form>
-            </td>
-          </tr>`,
-      )}
+    ${await Promise.all(
+      Object.entries(eventTypes)
+        .filter(([type]) => type !== "message.received")
+        .map(
+          async ([type, definition]) =>
+            html`<tr>
+              <td><code>${type}</code></td>
+              <td>${definition.summary}</td>
+              <td colspan="2">
+                <form method="post" action="${prefix}/simulator/fire" class="inline">
+                  <input type="hidden" name="shipmentId" value="${s.id}" />
+                  <input type="hidden" name="type" value="${type}" />
+                  ${type.startsWith("driver.") ? html`<input type="hidden" name="driverId" value="${eventDriver(s) ?? ""}" />` : ""}
+                  ${type.startsWith("driver.") ? html`<input type="hidden" name="offerId" value="${current?.offer?.offerId ?? current?.assignment?.offerId ?? ""}" />` : ""}
+                  ${type === "shipment.delivered" || type === "driver.delayed" ? html`<input type="hidden" name="dispatchId" value="${current?.dispatch?.id ?? ""}" />` : ""}
+                  <input type="hidden" name="returnTo" value="${returnTo}" />
+                  ${await Promise.all(
+                    (definition.fields as Field[]).map(
+                      async (field) =>
+                        html`<label
+                          ><span>${field.label}</span>${await fieldInput(field, s)}</label
+                        >`,
+                    ),
+                  )}
+                  <button
+                    style="margin-left:auto"
+                    ${type === "shipment.delivered" && (!current?.dispatch?.id || current.delivery) ? "disabled" : ""}
+                  >
+                    Emit
+                  </button>
+                </form>
+              </td>
+            </tr>`,
+        ),
+    )}
   </table>`;
 }
 
@@ -486,7 +496,12 @@ function platformSection(s: ShipmentRow) {
           ? html`<div class="warnbox">
               Load offered to <b>${p.offer.name}</b> (${money(p.offer.payCents)}). Waiting for the
               driver's reply.
-              <form method="post" action="/simulator/fire" class="inline" style="margin-top:6px">
+              <form
+                method="post"
+                action="${prefix}/simulator/fire"
+                class="inline"
+                style="margin-top:6px"
+              >
                 <input type="hidden" name="shipmentId" value="${s.id}" />
                 <input type="hidden" name="returnTo" value="/shipments/${s.id}" />
                 <input type="hidden" name="driverId" value="${p.offer.id}" />
@@ -516,19 +531,21 @@ function platformSection(s: ShipmentRow) {
   );
 }
 
-export function shipmentPage(status: string, s: ShipmentRow) {
-  const route = lane(s.origin, s.destination);
-  const driver = get<Driver>("SELECT * FROM drivers WHERE id = ?", s.driver_id);
+export async function shipmentPage(status: string, s: ShipmentRow) {
+  const route = await lane(s.origin, s.destination);
+  const driver = await get<Driver>("SELECT * FROM drivers WHERE id = ?", s.driver_id);
   const pair = (label: string, value: Markup | string | number) =>
     html`<div>
       <dt>${label}</dt>
       <dd>${value}</dd>
     </div>`;
-  const stock = lines(s).map((line) => ({
-    line,
-    item: get<Stock>("SELECT * FROM inventory WHERE sku = ?", line.sku),
-  }));
-  const history = all<HistoryRow>(
+  const stock = await Promise.all(
+    lines(s).map(async (line) => ({
+      line,
+      item: await get<Stock>("SELECT * FROM inventory WHERE sku = ?", line.sku),
+    })),
+  );
+  const history = await all<HistoryRow>(
     "SELECT * FROM history WHERE shipment_id = ? ORDER BY id DESC",
     s.id,
   );
@@ -538,7 +555,7 @@ export function shipmentPage(status: string, s: ShipmentRow) {
         ${section(
           "Shipment",
           html`<dl class="grid">
-            ${pair("Status", tag(s.status))} ${pair("Customer", customerName(s.customer_id))}
+            ${pair("Status", tag(s.status))} ${pair("Customer", await customerName(s.customer_id))}
             ${pair("Origin", s.origin)} ${pair("Destination", s.destination)}
             ${pair("Distance", route ? `${route.miles} mi` : "No lane on file")}
             ${pair("Trailer", s.trailer)} ${pair("Pallets (declared)", s.declared_pallets)}
@@ -580,9 +597,9 @@ export function shipmentPage(status: string, s: ShipmentRow) {
       </div>
       ${section("Change history", historyTable(history))}
     </div>`,
-    section("Messages", threads(s, `/shipments/${s.id}`), true),
-    section("Mock events for this shipment", eventPanel(s, `/shipments/${s.id}`)),
-    section("Events sent to Vercel Board", eventLog(recentEvents(20, s.id))),
+    section("Messages", await threads(s, `/shipments/${s.id}`), true),
+    section("Mock events for this shipment", await eventPanel(s, `/shipments/${s.id}`)),
+    section("Events sent to Vercel Board", eventLog(await recentEvents(20, s.id))),
   ]);
 }
 
@@ -607,89 +624,102 @@ const quickReplies: Record<Party, string[]> = {
 
 // The conversations for one shipment, seen from the outside participants'
 // side: the platform's texts on the left, and a box to answer as that person.
-export function threads(s: ShipmentRow, returnTo: string) {
-  const rows = all<MessageRow>(
-    "SELECT * FROM messages WHERE shipment_id = ? ORDER BY at, rowid",
+export async function threads(s: ShipmentRow, returnTo: string) {
+  const rows = await all<MessageRow>(
+    "SELECT * FROM messages WHERE shipment_id = ? ORDER BY at, id",
     s.id,
   );
   const update = platform(s);
   const driver = update?.offer ?? update?.assignment;
   const currentDriver = driver?.id;
   return html`<div class="threads">
-    ${parties.map((party) => {
-      const messages = rows.filter((m) => m.party === party);
-      const who =
-        party === "driver"
-          ? currentDriver
-            ? driverName(currentDriver)
-            : "No driver contacted yet"
-          : party === "warehouse"
-            ? s.origin
-            : customerName(s.customer_id);
-      const canReply = party !== "driver" || (!!currentDriver && !update?.delivery);
-      const hidden = html`<input type="hidden" name="shipmentId" value="${s.id}" />
-        <input type="hidden" name="party" value="${party}" />
-        <input type="hidden" name="returnTo" value="${returnTo}" />
-        ${
+    ${await Promise.all(
+      parties.map(async (party) => {
+        const messages = rows.filter((m) => m.party === party);
+        const who =
           party === "driver"
-            ? html`<input type="hidden" name="contactId" value="${currentDriver}" /> ${
-                  update?.dispatch
-                    ? html`<input type="hidden" name="dispatchId" value="${update.dispatch.id}" />`
-                    : html`<input type="hidden" name="offerId" value="${driver?.offerId}" />`
-                }`
-            : ""
-        }`;
-      return html`<div class="thread">
-        <h4>${partyLabel[party]} <small>· ${who}</small></h4>
-        <div class="bubbles">
+            ? currentDriver
+              ? await driverName(currentDriver)
+              : "No driver contacted yet"
+            : party === "warehouse"
+              ? s.origin
+              : await customerName(s.customer_id);
+        const canReply = party !== "driver" || (!!currentDriver && !update?.delivery);
+        const hidden = html`<input type="hidden" name="shipmentId" value="${s.id}" />
+          <input type="hidden" name="party" value="${party}" />
+          <input type="hidden" name="returnTo" value="${returnTo}" />
           ${
-            messages.length
-              ? messages.map(
-                  (m) =>
-                    html`<div class="bubble ${m.direction === "inbound" ? "mine" : ""}">
-                      ${m.text}<small
-                        >${m.direction === "inbound" ? "Sent" : "Operations platform"}${
-                          party === "driver" && m.contact_id ? " · " + driverName(m.contact_id) : ""
-                        }
-                        · ${clock(m.at)}</small
-                      >
-                    </div>`,
-                )
-              : html`<span class="note">No messages yet.</span>`
+            party === "driver"
+              ? html`<input type="hidden" name="contactId" value="${currentDriver}" /> ${
+                    update?.dispatch
+                      ? html`<input
+                          type="hidden"
+                          name="dispatchId"
+                          value="${update.dispatch.id}"
+                        />`
+                      : html`<input type="hidden" name="offerId" value="${driver?.offerId}" />`
+                  }`
+              : ""
+          }`;
+        return html`<div class="thread">
+          <h4>${partyLabel[party]} <small>· ${who}</small></h4>
+          <div class="bubbles">
+            ${
+              messages.length
+                ? await Promise.all(
+                    messages.map(
+                      async (m) =>
+                        html`<div class="bubble ${m.direction === "inbound" ? "mine" : ""}">
+                          ${m.text}<small
+                            >${m.direction === "inbound" ? "Sent" : "Operations platform"}${
+                              party === "driver" && m.contact_id
+                                ? " · " + (await driverName(m.contact_id))
+                                : ""
+                            }
+                            · ${clock(m.at)}</small
+                          >
+                        </div>`,
+                    ),
+                  )
+                : html`<span class="note">No messages yet.</span>`
+            }
+          </div>
+          ${
+            canReply
+              ? html`<form method="post" action="${prefix}/messages/reply">
+                    ${hidden}
+                    <input
+                      name="text"
+                      maxlength="1000"
+                      required
+                      placeholder="Reply as the ${party}"
+                      aria-label="Reply as the ${party}"
+                    />
+                    <button>Send</button>
+                  </form>
+                  <form method="post" action="${prefix}/messages/reply" class="quick">
+                    ${hidden}
+                    ${quickReplies[party].map(
+                      (text) => html`<button name="text" value="${text}">${text}</button>`,
+                    )}
+                  </form>`
+              : ""
           }
-        </div>
-        ${
-          canReply
-            ? html`<form method="post" action="/messages/reply">
-                  ${hidden}
-                  <input
-                    name="text"
-                    maxlength="1000"
-                    required
-                    placeholder="Reply as the ${party}"
-                    aria-label="Reply as the ${party}"
-                  />
-                  <button>Send</button>
-                </form>
-                <form method="post" action="/messages/reply" class="quick">
-                  ${hidden}
-                  ${quickReplies[party].map(
-                    (text) => html`<button name="text" value="${text}">${text}</button>`,
-                  )}
-                </form>`
-            : ""
-        }
-      </div>`;
-    })}
+        </div>`;
+      }),
+    )}
   </div>`;
 }
 
-export function messagesPage(status: string, selected: string | undefined) {
-  const rows = all<ShipmentRow>("SELECT * FROM shipments ORDER BY created_at DESC");
-  const latest = get<{ shipment_id: string }>(
+export async function messagesPage(status: string, selected: string | undefined) {
+  const rows = await all<ShipmentRow>("SELECT * FROM shipments ORDER BY created_at DESC");
+  const latest = await get<{ shipment_id: string }>(
     "SELECT shipment_id FROM messages ORDER BY at DESC LIMIT 1",
   );
-  const s = (selected && shipment(selected)) || (latest && shipment(latest.shipment_id)) || rows[0];
+  const s =
+    (selected && (await shipment(selected))) ||
+    (latest && (await shipment(latest.shipment_id))) ||
+    rows[0];
   return layout("/messages", "Messages", status, [
     html`<p class="note">
       Texts the operations platform sends to drivers, the pickup warehouse and customers arrive
@@ -698,7 +728,7 @@ export function messagesPage(status: string, selected: string | undefined) {
     s
       ? html`${section(
           "Conversation",
-          html`<form method="get" action="/messages" class="inline">
+          html`<form method="get" action="${prefix}/messages" class="inline">
               <label
                 ><span>Shipment</span>
                 <select name="shipment" onchange="this.form.submit()">
@@ -710,9 +740,14 @@ export function messagesPage(status: string, selected: string | undefined) {
                   )}
                 </select></label
               >
-              <a href="/shipments/${s.id}">Open shipment</a>
+              <a href="${prefix}/shipments/${s.id}">Open shipment</a>
             </form>
-            <form method="post" action="/messages/settings" class="inline" style="margin-top:8px">
+            <form
+              method="post"
+              action="${prefix}/messages/settings"
+              class="inline"
+              style="margin-top:8px"
+            >
               <label
                 ><span>Reminder after (minutes, new shipments)</span>
                 <input
@@ -720,29 +755,33 @@ export function messagesPage(status: string, selected: string | undefined) {
                   type="number"
                   min="0.1"
                   step="0.1"
-                  value="${followUpMinutes()}"
+                  value="${await followUpMinutes()}"
               /></label>
               <button class="light">Save</button>
             </form>`,
           true,
         )}
-        ${section(`Messages for ${s.id}`, threads(s, `/messages?shipment=${s.id}`), true)}`
+        ${section(`Messages for ${s.id}`, await threads(s, `/messages?shipment=${s.id}`), true)}`
       : section("Conversation", "Create a shipment first.", true),
   ]);
 }
 
-export function simulatorPage(status: string, selected: string | undefined, boardNote: string) {
-  const rows = all<ShipmentRow>("SELECT * FROM shipments ORDER BY created_at DESC");
-  const s = (selected && shipment(selected)) || rows[0];
+export async function simulatorPage(
+  status: string,
+  selected: string | undefined,
+  boardNote: string,
+) {
+  const rows = await all<ShipmentRow>("SELECT * FROM shipments ORDER BY created_at DESC");
+  const s = (selected && (await shipment(selected))) || rows[0];
   return layout("/simulator", "Event simulator", status, [
     html`<p class="note">${boardNote}</p>`,
     section(
       "Demo controls",
       html`<div class="inline" style="display:flex;gap:10px;flex-wrap:wrap">
-        <form method="post" action="/simulator/demo">
+        <form method="post" action="${prefix}/simulator/demo">
           <button>Create demo shipment and emit shipment.created</button>
         </form>
-        <form method="post" action="/simulator/reset">
+        <form method="post" action="${prefix}/simulator/reset">
           <button class="light">Reset all TMS data</button>
         </form>
       </div>`,
@@ -751,7 +790,7 @@ export function simulatorPage(status: string, selected: string | undefined, boar
     s
       ? html`${section(
           "Shipment",
-          html`<form method="get" action="/simulator" class="inline">
+          html`<form method="get" action="${prefix}/simulator" class="inline">
             <label
               ><span>Emit events for</span>
               <select name="shipment" onchange="this.form.submit()">
@@ -763,17 +802,17 @@ export function simulatorPage(status: string, selected: string | undefined, boar
                 )}
               </select></label
             >
-            <a href="/shipments/${s.id}">Open shipment</a>
+            <a href="${prefix}/shipments/${s.id}">Open shipment</a>
           </form>`,
           true,
         )}
-        ${section(`Mock events for ${s.id}`, eventPanel(s, `/simulator?shipment=${s.id}`))}`
+        ${section(`Mock events for ${s.id}`, await eventPanel(s, `/simulator?shipment=${s.id}`))}`
       : "",
-    section("Event log", eventLog(recentEvents(40))),
+    section("Event log", eventLog(await recentEvents(40))),
   ]);
 }
 
-export function driversPage(status: string) {
+export async function driversPage(status: string) {
   return layout(
     "/drivers",
     "Drivers",
@@ -790,7 +829,7 @@ export function driversPage(status: string) {
           <th class="num">Load pay</th>
           <th>Status</th>
         </tr>
-        ${drivers().map(
+        ${(await drivers()).map(
           (d) =>
             html`<tr>
               <td>${d.name}</td>
@@ -807,7 +846,7 @@ export function driversPage(status: string) {
   );
 }
 
-export function vehiclesPage(status: string) {
+export async function vehiclesPage(status: string) {
   return layout(
     "/vehicles",
     "Vehicles",
@@ -824,26 +863,28 @@ export function vehiclesPage(status: string) {
           <th class="num">MPG</th>
           <th>Driver</th>
         </tr>
-        ${all<Vehicle>("SELECT * FROM vehicles ORDER BY id").map(
-          (v) =>
-            html`<tr>
-              <td>${v.id}</td>
-              <td>${v.trailer}</td>
-              <td class="num">${v.capacity_lb.toLocaleString()}</td>
-              <td class="num">${v.capacity_ft3.toLocaleString()}</td>
-              <td class="num">${v.pallet_slots}</td>
-              <td class="num">${v.mpg}</td>
-              <td>${drivers().find((d) => d.vehicle_id === v.id)?.name ?? "—"}</td>
-            </tr>`,
+        ${await Promise.all(
+          (await all<Vehicle>("SELECT * FROM vehicles ORDER BY id")).map(
+            async (v) =>
+              html`<tr>
+                <td>${v.id}</td>
+                <td>${v.trailer}</td>
+                <td class="num">${v.capacity_lb.toLocaleString()}</td>
+                <td class="num">${v.capacity_ft3.toLocaleString()}</td>
+                <td class="num">${v.pallet_slots}</td>
+                <td class="num">${v.mpg}</td>
+                <td>${(await drivers()).find((d) => d.vehicle_id === v.id)?.name ?? "—"}</td>
+              </tr>`,
+          ),
         )}
       </table>`,
     ),
   );
 }
 
-export function inventoryPage(status: string) {
+export async function inventoryPage(status: string) {
   const reserved = new Map<string, number>();
-  for (const row of all<{ reserved: string }>(
+  for (const row of await all<{ reserved: string }>(
     "SELECT reserved FROM shipments WHERE reserved IS NOT NULL",
   ))
     for (const line of JSON.parse(row.reserved) as { sku: string; quantity: number }[])
@@ -865,7 +906,7 @@ export function inventoryPage(status: string) {
           <th>Pallet (in)</th>
           <th class="num">Unit weight (lb)</th>
         </tr>
-        ${all<Stock>("SELECT * FROM inventory ORDER BY sku").map(
+        ${(await all<Stock>("SELECT * FROM inventory ORDER BY sku")).map(
           (i) =>
             html`<tr>
               <td>${i.sku}</td>
@@ -883,7 +924,7 @@ export function inventoryPage(status: string) {
   );
 }
 
-export function customersPage(status: string) {
+export async function customersPage(status: string) {
   return layout(
     "/customers",
     "Customers",
@@ -898,17 +939,19 @@ export function customersPage(status: string) {
           <th>City</th>
           <th class="num">Shipments</th>
         </tr>
-        ${customers().map(
-          (c) =>
-            html`<tr>
-              <td>${c.name}</td>
-              <td>${c.contact}</td>
-              <td>${c.email}</td>
-              <td>${c.city}</td>
-              <td class="num">
-                ${get<{ n: number }>("SELECT COUNT(*) AS n FROM shipments WHERE customer_id = ?", c.id)?.n ?? 0}
-              </td>
-            </tr>`,
+        ${await Promise.all(
+          (await customers()).map(
+            async (c) =>
+              html`<tr>
+                <td>${c.name}</td>
+                <td>${c.contact}</td>
+                <td>${c.email}</td>
+                <td>${c.city}</td>
+                <td class="num">
+                  ${(await get<{ n: number }>("SELECT COUNT(*) AS n FROM shipments WHERE customer_id = ?", c.id))?.n ?? 0}
+                </td>
+              </tr>`,
+          ),
         )}
       </table>`,
     ),

@@ -1,5 +1,6 @@
 import { build, context } from "esbuild";
 import { spawn } from "node:child_process";
+import { cp, mkdir } from "node:fs/promises";
 
 const options = {
   entryPoints: ["src/operations/main.tsx", "src/operations/style.css"],
@@ -38,4 +39,9 @@ if (process.argv.includes("--watch")) {
   });
 } else {
   await build(options);
+  if (process.env.VERCEL === "1") {
+    await mkdir("public/operations/assets", { recursive: true });
+    await cp("dist/public", "public/operations/assets", { recursive: true });
+    await cp("dist/client.js", "public/client.js");
+  }
 }

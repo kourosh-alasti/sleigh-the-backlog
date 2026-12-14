@@ -183,15 +183,22 @@ app.onError((error, c) => {
   return c.text("Service unavailable. Please try again.", 503);
 });
 
-const server = serve({ fetch: app.fetch, port, hostname: process.env.HOST ?? "127.0.0.1" }, () => {
-  console.log(`Sleigh the Backlog listening on ${origin}`);
-});
+export default app;
 
-function shutdown() {
-  closeRealtime();
-  server.close();
-  if ("closeAllConnections" in server) server.closeAllConnections();
+if (process.env.VERCEL !== "1") {
+  const server = serve(
+    { fetch: app.fetch, port, hostname: process.env.HOST ?? "127.0.0.1" },
+    () => {
+      console.log(`Sleigh the Backlog listening on ${origin}`);
+    },
+  );
+
+  function shutdown() {
+    closeRealtime();
+    server.close();
+    if ("closeAllConnections" in server) server.closeAllConnections();
+  }
+
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
 }
-
-process.once("SIGTERM", shutdown);
-process.once("SIGINT", shutdown);

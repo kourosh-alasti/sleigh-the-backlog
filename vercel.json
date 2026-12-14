@@ -1,0 +1,74 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "tms": {
+      "root": "apps/tms",
+      "buildCommand": "pnpm run build",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "worker",
+          "format": "url",
+          "env": "WORKER_URL"
+        }
+      ],
+      "entrypoint": "src/app.ts",
+      "framework": "hono",
+      "functions": {
+        "api/events.ts": {
+          "triggers": [
+            {
+              "type": "queue/v2beta",
+              "topic": "tms-events",
+              "maxDeliveries": 200000
+            }
+          ]
+        }
+      }
+    },
+    "worker": {
+      "root": "apps/worker",
+      "buildCommand": "pnpm run build",
+      "entrypoint": "src/main.ts",
+      "framework": "hono",
+      "functions": {
+        "api/steps.ts": {
+          "triggers": [
+            {
+              "type": "queue/v2beta",
+              "topic": "shipment-steps",
+              "maxDeliveries": 200000
+            }
+          ]
+        }
+      }
+    },
+    "web": {
+      "root": "apps/web",
+      "framework": "hono",
+      "buildCommand": "pnpm run build",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "worker",
+          "format": "url",
+          "env": "WORKER_URL"
+        }
+      ]
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/tms/:path*",
+      "destination": {
+        "service": "tms"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "web"
+      }
+    }
+  ]
+}

@@ -43,29 +43,32 @@ test("the gateway stores each outbound text once across repeated platform update
   ];
   assert.equal((await send("k2", 2, second)).status, 200);
   assert.deepEqual(
-    rows().map((m) => m.id),
+    (await rows()).map((m) => m.id),
     ["m-offer", "m-reminder"],
   );
   // The stored platform state does not carry the message list.
-  assert.equal(JSON.parse(shipment(id)!.platform!).messages, undefined);
+  assert.equal(JSON.parse((await shipment(id))!.platform!).messages, undefined);
 });
 
-test("a reply becomes a message command bound to the driver who holds the offer", () => {
+test("a reply becomes a message command bound to the driver who holds the offer", async () => {
   const row = {
-    ...shipment(id)!,
+    ...(await shipment(id))!,
     platform: JSON.stringify({
       status: "awaiting_response",
       offer: { id: "drv-chen", offerId: "offer-1" },
     }),
   };
-  assert.throws(() => applyToTms(row, "message.received", { party: "driver", text: " " }));
-  assert.throws(() => applyToTms(row, "message.received", { party: "nobody", text: "hi" }));
-  assert.throws(
+  await assert.rejects(() => applyToTms(row, "message.received", { party: "driver", text: " " }));
+  await assert.rejects(() => applyToTms(row, "message.received", { party: "nobody", text: "hi" }));
+  await assert.rejects(
     () =>
       applyToTms({ ...row, platform: null }, "message.received", { party: "driver", text: "hi" }),
     /No driver/,
   );
-  const data = applyToTms(row, "message.received", { party: "driver", text: " Running late " });
+  const data = await applyToTms(row, "message.received", {
+    party: "driver",
+    text: " Running late ",
+  });
   assert.deepEqual(data, {
     party: "driver",
     contactId: "drv-chen",
@@ -80,7 +83,7 @@ test("a reply becomes a message command bound to the driver who holds the offer"
     occurredAt: new Date().toISOString(),
     data,
   };
-  assert.deepEqual(toCommand(event, {} as Workstream), {
+  assert.deepEqual(await toCommand(event, {} as Workstream), {
     type: "message",
     sourceEventId: "evt-1",
     from: "driver",
@@ -89,15 +92,18 @@ test("a reply becomes a message command bound to the driver who holds the offer"
     dispatchId: undefined,
     text: "Running late",
   });
-  const customer = applyToTms(row, "message.received", { party: "customer", text: "Where is it?" });
+  const customer = await applyToTms(row, "message.received", {
+    party: "customer",
+    text: "Where is it?",
+  });
   assert.deepEqual(customer, { party: "customer", text: "Where is it?" });
 });
 
 test("new shipments carry the reminder interval from TMS settings", async () => {
   const { setSetting } = await import("../src/db.ts");
-  assert.equal(shipmentInput(shipment(id)!).policy!.followUpMinutes, 15);
-  setSetting("follow_up_minutes", "1");
-  assert.equal(shipmentInput(shipment(id)!).policy!.followUpMinutes, 1);
+  assert.equal((await shipmentInput((await shipment(id))!)).policy!.followUpMinutes, 15);
+  await setSetting("follow_up_minutes", "1");
+  assert.equal((await shipmentInput((await shipment(id))!)).policy!.followUpMinutes, 1);
 });
 
 test("queued driver messages keep their original offer or dispatch instead of rebinding on delivery", async () => {
@@ -108,16 +114,16 @@ test("queued driver messages keep their original offer or dispatch instead of re
         ? { assignment: { id: "drv-chen" }, dispatch: { id: binding.dispatchId } }
         : { offer: { id: "drv-chen", offerId: binding.offerId } }),
     };
-    const row = { ...shipment(id)!, platform: JSON.stringify(update) };
+    const row = { ...(await shipment(id))!, platform: JSON.stringify(update) };
     const rendered = String(await threads(row, "/messages"));
     assert.match(
       rendered,
       binding.dispatchId
-        ? /name="dispatchId" value="trip-old"/
-        : /name="offerId" value="offer-old"/,
+        ? /name="dispatchId"\s+value="trip-old"/
+        : /name="offerId"\s+value="offer-old"/,
     );
-    const data = applyToTms(row, "message.received", { party: "driver", text: "Yes" });
-    const command = toCommand(
+    const data = await applyToTms(row, "message.received", { party: "driver", text: "Yes" });
+    const command = await toCommand(
       {
         id: "queued-1",
         shipmentId: id,
@@ -136,7 +142,7 @@ test("queued driver messages keep their original offer or dispatch instead of re
     assert.equal(command.offerId, binding.offerId);
     assert.equal(command.dispatchId, binding.dispatchId);
     // A form rendered for an old conversation must also fail at submission.
-    assert.throws(
+    await assert.rejects(
       () => applyToTms(row, "message.received", { party: "driver", text: "Yes", offerId: "stale" }),
       /stale driver message identity/,
     );

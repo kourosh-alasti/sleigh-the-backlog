@@ -9,3 +9,6 @@ dist/
 .board/
 apps/worker/.data/
 apps/tms/.data/
+
+.vercel/
+apps/web/public/

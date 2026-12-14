@@ -19,6 +19,10 @@ Web retries never accept Factory session IDs. After an interrupted Factory launc
 
 Set `WORKER_URL` (default `http://127.0.0.1:3100`) and the same `WORKER_TOKEN` as the worker. Keep the worker private. Start the current worker and web app together with `pnpm dev`, or start their built services separately. The web app needs the expanded list summaries from this worker version. Sign in to open `/operations`. The app proxies snapshots and live events through Hono. Board messages and optional Factory reviews come from the worker's activity history. The mock TMS remains the source of shipment and driver events.
 
+## Deploy on Vercel
+
+See [the deployment guide](VERCEL.md) for the three-service project, runtime bindings, Postgres migration, queue subscribers, required environment variables, and `vercel dev` workflow.
+
 ## Run locally
 
 1. Install dependencies with `pnpm install`.

@@ -1,3 +1,4 @@
+import { DatabaseBusy, postgres } from "@sleigh/workstreams/database";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { bearerAuth } from "hono/bearer-auth";
@@ -29,9 +30,9 @@ export function api(worker: Worker, token?: string) {
       return c.json({ error: "Expected application/json" }, 415);
     await next();
   });
-  app.get("/workstreams", (c) => c.json(worker.list()));
-  app.get("/workstreams/:id", (c) => {
-    const w = worker.get(c.req.param("id"));
+  app.get("/workstreams", async (c) => c.json(await worker.list()));
+  app.get("/workstreams/:id", async (c) => {
+    const w = await worker.get(c.req.param("id"));
     return w ? c.json(w) : c.notFound();
   });
   app.post("/imports/:id", async (c) => {
@@ -43,12 +44,12 @@ export function api(worker: Worker, token?: string) {
   app.post("/workstreams", async (c) => {
     const parsed = shipmentSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues }, 400);
-    return c.json(worker.create(parsed.data), 202);
+    return c.json(await worker.create(parsed.data), 202);
   });
   app.post("/workstreams/:id/events", async (c) => {
     const parsed = commandSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues }, 400);
-    const w = worker.send(c.req.param("id"), parsed.data.version, parsed.data.event);
+    const w = await worker.send(c.req.param("id"), parsed.data.version, parsed.data.event);
     return w ? c.json(w, 202) : c.notFound();
   });
   // Entry point for a message from a driver, warehouse or customer. The caller
@@ -56,15 +57,16 @@ export function api(worker: Worker, token?: string) {
   app.post("/messages", async (c) => {
     const parsed = inboundMessageSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues }, 400);
-    const w = worker.message(parsed.data);
+    const w = await worker.message(parsed.data);
     return w ? c.json(w, 202) : c.json({ error: "No open shipment for this sender" }, 404);
   });
-  function live(c: Context, id?: string) {
-    if (id && !worker.get(id)) return c.notFound();
+  async function live(c: Context, id?: string) {
+    if (id && !(await worker.get(id))) return c.notFound();
     c.header("X-Accel-Buffering", "no");
     return streamSSE(c, async (stream) => {
       // One latest snapshot per connection bounds memory for slow readers.
       let pending = true;
+      let previous = "";
       let wake: () => void = () => {};
       const stop = worker.subscribe(id ?? "*", () => {
         pending = true;
@@ -73,18 +75,22 @@ export function api(worker: Worker, token?: string) {
       stream.onAbort(() => wake());
       try {
         while (!stream.aborted) {
-          if (pending) {
+          if (pending || postgres) {
             pending = false;
-            const snapshot = id ? worker.get(id) : undefined;
-            await stream.writeSSE({
-              event: snapshot ? "workstream" : "workstreams",
-              id: snapshot ? String(snapshot.version) : undefined,
-              data: JSON.stringify(snapshot ?? worker.list()),
-            });
+            const snapshot = id ? await worker.get(id) : undefined;
+            const data = JSON.stringify(snapshot ?? (await worker.list()));
+            if (data !== previous)
+              await stream.writeSSE({
+                event: snapshot ? "workstream" : "workstreams",
+                id: snapshot ? String(snapshot.version) : undefined,
+                data,
+              });
+            previous = data;
             if (snapshot?.status === "closed") return;
-          } else {
+          }
+          {
             await new Promise<void>((resolve) => {
-              const timer = setTimeout(resolve, 15000);
+              const timer = setTimeout(resolve, postgres ? 1000 : 15000);
               wake = () => {
                 clearTimeout(timer);
                 resolve();
@@ -101,7 +107,8 @@ export function api(worker: Worker, token?: string) {
   app.get("/live", (c) => live(c));
   app.get("/workstreams/:id/live", (c) => live(c, c.req.param("id")));
   app.onError((error, c) => {
-    if (error instanceof Conflict) return c.json({ error: error.message }, 409);
+    if (error instanceof Conflict || error instanceof DatabaseBusy)
+      return c.json({ error: error.message }, 409);
     if (error instanceof HTTPException) return error.getResponse();
     console.error("Worker API error", error.name);
     return c.json({ error: "Worker unavailable" }, 500);

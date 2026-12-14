@@ -408,9 +408,9 @@ test("customer questions about changing delivery are escalated instead of answer
   }
 });
 
-async function until(check: () => boolean, timeout = 8000) {
+async function until(check: () => boolean | Promise<boolean>, timeout = 8000) {
   const end = Date.now() + timeout;
-  while (!check()) {
+  while (!(await check())) {
     assert.ok(Date.now() < end, "Condition not reached");
     await delay(25);
   }
@@ -426,8 +426,8 @@ test("POST /messages finds the sender's shipment and ignores a replayed message"
       headers: { "Content-Type": "application/json", Authorization: "Bearer test" },
       body: JSON.stringify(body),
     });
-  worker.create(shipmentSchema.parse(example("routed")));
-  await until(() => worker.get("routed")!.status === "awaiting_response");
+  await worker.create(shipmentSchema.parse(example("routed")));
+  await until(async () => (await worker.get("routed"))!.status === "awaiting_response");
   assert.equal((await post({ from: "driver", text: "" })).status, 400);
   assert.equal((await post({ from: "driver", contactId: "nobody", text: "yes" })).status, 404);
   assert.equal((await post({ from: "driver", contactId: "d1", text: "yes" })).status, 409);
@@ -435,16 +435,16 @@ test("POST /messages finds the sender's shipment and ignores a replayed message"
     sourceEventId: "sms-1",
     from: "driver",
     contactId: "d1",
-    offerId: worker.get("routed")!.offer!.offerId,
+    offerId: (await worker.get("routed"))!.offer!.offerId,
     text: "Yes",
   };
   assert.equal((await post(message)).status, 202);
-  await until(() => worker.get("routed")!.status === "in_transit");
-  const version = worker.get("routed")!.version;
+  await until(async () => (await worker.get("routed"))!.status === "in_transit");
+  const version = (await worker.get("routed"))!.version;
   // The same message again changes nothing.
   assert.equal((await post(message)).status, 202);
-  assert.equal(worker.get("routed")!.version, version);
-  assert.equal(worker.get("routed")!.assignment!.id, "d1");
+  assert.equal((await worker.get("routed"))!.version, version);
+  assert.equal((await worker.get("routed"))!.assignment!.id, "d1");
 });
 
 test("reminders fire on their own and resume after a worker restart", async (t) => {
@@ -455,19 +455,19 @@ test("reminders fire on their own and resume after a worker restart", async (t) 
   // The shortest allowed interval: 0.01 minutes is 600 ms.
   input.policy = { followUpMinutes: 0.01, maxFollowUps: 1 };
   let worker = new Worker(file, team, 1);
-  t.after(() => {
-    worker.close();
+  t.after(async () => {
+    await worker.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  worker.create(shipmentSchema.parse(input));
-  await until(() => worker.get("reminded")!.status === "awaiting_response");
-  worker.close();
+  await worker.create(shipmentSchema.parse(input));
+  await until(async () => (await worker.get("reminded"))!.status === "awaiting_response");
+  await worker.close();
   worker = new Worker(file, team, 1);
-  const reminders = () =>
-    worker.get("reminded")!.messages!.filter((m) => m.purpose === "reminder").length;
-  await until(() => reminders() === 1);
-  assert.equal(worker.get("reminded")!.offer!.id, "d1");
+  const reminders = async () =>
+    (await worker.get("reminded"))!.messages!.filter((m) => m.purpose === "reminder").length;
+  await until(async () => (await reminders()) === 1);
+  assert.equal((await worker.get("reminded"))!.offer!.id, "d1");
   // After the only reminder goes unanswered the load is offered to the next driver.
-  await until(() => worker.get("reminded")!.offer?.id === "d2");
-  assert.deepEqual(worker.get("reminded")!.declined, ["d1"]);
+  await until(async () => (await worker.get("reminded"))!.offer?.id === "d2");
+  assert.deepEqual((await worker.get("reminded"))!.declined, ["d1"]);
 });

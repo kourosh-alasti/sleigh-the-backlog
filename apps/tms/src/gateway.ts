@@ -69,30 +69,30 @@ function describe(update: PlatformUpdate) {
 
 // Called inside BEGIN IMMEDIATE. A status update that carries an existing
 // reservation is not a new claim, even if inventory has since been adjusted.
-function canReserve(id: string, update: PlatformUpdate) {
+async function canReserve(id: string, update: PlatformUpdate) {
   const requested = update.plan?.reserved;
-  if (update.delivery || !requested || JSON.stringify(requested) === shipment(id)!.reserved)
+  if (update.delivery || !requested || JSON.stringify(requested) === (await shipment(id))!.reserved)
     return true;
   const seen = new Set<string>();
   for (const { sku, quantity } of requested) {
     if (seen.has(sku) || !Number.isSafeInteger(quantity) || quantity < 1) return false;
     seen.add(sku);
-    const stock = get<Stock>("SELECT * FROM inventory WHERE sku = ?", sku);
-    if (!stock || quantity > stock.on_hand - reservedElsewhere(sku, id)) return false;
+    const stock = await get<Stock>("SELECT * FROM inventory WHERE sku = ?", sku);
+    if (!stock || quantity > stock.on_hand - (await reservedElsewhere(sku, id))) return false;
   }
   return true;
 }
 
 // Applies one platform update to the shipment record. Runs inside a
 // transaction together with the idempotency-key insert.
-function apply(id: string, { messages, ...update }: PlatformUpdate) {
-  const s = shipment(id)!;
+async function apply(id: string, { messages, ...update }: PlatformUpdate) {
+  const s = (await shipment(id))!;
   // Every update repeats the recent texts. Only the new ones are stored.
   for (const m of Array.isArray(messages) ? messages : []) {
     if (typeof m?.id !== "string" || typeof m.text !== "string" || m.direction !== "outbound")
       continue;
     if (!["driver", "warehouse", "customer"].includes(m.party)) continue;
-    saveMessage({
+    await saveMessage({
       id: m.id,
       shipment_id: id,
       party: m.party,
@@ -103,7 +103,7 @@ function apply(id: string, { messages, ...update }: PlatformUpdate) {
       at: Number.isSafeInteger(m.at) ? m.at : Date.now(),
     });
   }
-  run(
+  await run(
     "UPDATE shipments SET status = ?, platform = ?, reserved = ?, updated_at = ? WHERE id = ?",
     statusLabel[update.status] ?? update.status,
     JSON.stringify(update),
@@ -111,12 +111,15 @@ function apply(id: string, { messages, ...update }: PlatformUpdate) {
     Date.now(),
     id,
   );
-  addHistory(id, "operations platform", describe(update));
+  await addHistory(id, "operations platform", describe(update));
   const driver = update.assignment;
   if (driver && driver.id !== s.driver_id) {
-    run("UPDATE shipments SET driver_id = ? WHERE id = ?", driver.id, id);
-    const previous = get<{ name: string }>("SELECT name FROM drivers WHERE id = ?", s.driver_id);
-    addHistory(
+    await run("UPDATE shipments SET driver_id = ? WHERE id = ?", driver.id, id);
+    const previous = await get<{ name: string }>(
+      "SELECT name FROM drivers WHERE id = ?",
+      s.driver_id,
+    );
+    await addHistory(
       id,
       "operations platform",
       previous
@@ -126,15 +129,15 @@ function apply(id: string, { messages, ...update }: PlatformUpdate) {
   }
   if (update.delivery && !JSON.parse(s.platform ?? "{}").delivery) {
     for (const line of lines(s)) {
-      const stock = get<Stock>("SELECT * FROM inventory WHERE sku = ?", line.sku);
+      const stock = await get<Stock>("SELECT * FROM inventory WHERE sku = ?", line.sku);
       if (stock)
-        run(
+        await run(
           "UPDATE inventory SET on_hand = ? WHERE sku = ?",
           Math.max(0, stock.on_hand - line.quantity),
           line.sku,
         );
     }
-    addHistory(
+    await addHistory(
       id,
       "operations platform",
       `Delivery reconciled · invoice ${money(update.delivery.invoiceCents)}`,
@@ -147,9 +150,9 @@ export function gateway(token: string) {
   app.use("*", bearerAuth({ token }));
   app.use("*", bodyLimit({ maxSize: 512 * 1024 }));
 
-  app.get("/shipments/:id", (c) => {
-    const s = shipment(c.req.param("id"));
-    return s ? c.json(shipmentInput(s)) : c.json({ error: "Unknown shipment" }, 404);
+  app.get("/shipments/:id", async (c) => {
+    const s = await shipment(c.req.param("id"));
+    return s ? c.json(await shipmentInput(s)) : c.json({ error: "Unknown shipment" }, 404);
   });
 
   app.post("/shipments/:id/events", async (c) => {
@@ -161,25 +164,34 @@ export function gateway(token: string) {
     const { sequence } = update;
     if (!Number.isSafeInteger(sequence) || sequence < 1)
       return c.json({ error: "Expected a positive integer sequence" }, 400);
-    if (!shipment(id)) return c.json({ error: "Unknown shipment" }, 404);
+    if (!(await shipment(id))) return c.json({ error: "Unknown shipment" }, 404);
     // The key lookup, the ordering check, the dispatch deadline check and the
     // write happen in one transaction. A retried request is answered from its
     // stored receipt, and a late request with a new key cannot undo a newer update.
-    const receipt = transaction(() => {
-      const seen = get<Receipt>("SELECT * FROM gateway WHERE key = ?", key);
+    const receipt = await transaction(async () => {
+      const seen = await get<Receipt>("SELECT * FROM gateway WHERE key = ?", key);
       if (seen) return seen.status === "stock_conflict" ? ("stock_conflict" as const) : seen;
       const highest =
-        get<{ highest: number }>("SELECT highest FROM gateway_sequence WHERE shipment_id = ?", id)
-          ?.highest ?? 0;
+        (
+          await get<{ highest: number }>(
+            "SELECT highest FROM gateway_sequence WHERE shipment_id = ?",
+            id,
+          )
+        )?.highest ?? 0;
       if (sequence <= highest) return "stale" as const;
       const now = Date.now();
-      if (!canReserve(id, update)) {
+      if (!(await canReserve(id, update))) {
         // Preserve the refusal for lost responses, even after a restock.
-        run("INSERT INTO gateway VALUES (?, ?, ?, 'stock_conflict', 0, NULL, 0)", key, id, now);
+        await run(
+          "INSERT INTO gateway VALUES (?, ?, ?, 'stock_conflict', 0, NULL, 0)",
+          key,
+          id,
+          now,
+        );
         return "stock_conflict" as const;
       }
       const expired = update.dispatching && now > (update.dispatch?.validUntil ?? 0);
-      run(
+      await run(
         "INSERT INTO gateway VALUES (?, ?, ?, ?, ?, ?, ?)",
         key,
         id,
@@ -190,14 +202,14 @@ export function gateway(token: string) {
         expired ? 1 : 0,
       );
       if (expired)
-        addHistory(
+        await addHistory(
           id,
           "operations platform",
           "Dispatch request arrived after its deadline and was refused",
         );
       else {
-        apply(id, update);
-        run(
+        await apply(id, update);
+        await run(
           "INSERT INTO gateway_sequence VALUES (?, ?) ON CONFLICT (shipment_id) DO UPDATE SET highest = excluded.highest",
           id,
           sequence,
@@ -212,8 +224,8 @@ export function gateway(token: string) {
   });
 
   // Lets the worker find out what happened to a dispatch whose response it lost.
-  app.get("/shipments/:id/events/:key", (c) => {
-    const receipt = get<Receipt>(
+  app.get("/shipments/:id/events/:key", async (c) => {
+    const receipt = await get<Receipt>(
       "SELECT * FROM gateway WHERE key = ? AND shipment_id = ?",
       c.req.param("key"),
       c.req.param("id"),

@@ -1,12 +1,9 @@
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Database, postgres } from "@sleigh/workstreams/database";
 
-const path = process.env.TMS_DB ?? ".data/tms.sqlite";
-mkdirSync(dirname(path), { recursive: true });
-const db = new DatabaseSync(path);
-
-db.exec(`
+const db = new Database(
+  "tms",
+  process.env.TMS_DB ?? ".data/tms.sqlite",
+  `
 PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS customers (id TEXT PRIMARY KEY, name TEXT, contact TEXT, email TEXT, city TEXT);
 CREATE TABLE IF NOT EXISTS locations (city TEXT PRIMARY KEY, address TEXT);
@@ -26,39 +23,25 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER);
 CREATE TABLE IF NOT EXISTS gateway_sequence (shipment_id TEXT PRIMARY KEY, highest INTEGER);
 CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, shipment_id TEXT, party TEXT, contact_id TEXT, direction TEXT, purpose TEXT, text TEXT, at INTEGER);
-`);
+`,
+);
 
-type Param = string | number | null;
-
-// Pages poll this counter and reload when it changes, so updates written by
-// the operations platform show up without a manual refresh.
 let revision = Date.now();
-export const currentRevision = () => revision;
-
-export function all<T>(sql: string, ...params: Param[]) {
-  return db.prepare(sql).all(...params) as unknown as T[];
-}
-export function get<T>(sql: string, ...params: Param[]) {
-  return db.prepare(sql).get(...params) as unknown as T | undefined;
-}
-export function run(sql: string, ...params: Param[]) {
+export const currentRevision = async () =>
+  postgres
+    ? (await db.get<{ value: number }>("SELECT value FROM revision WHERE id = 1"))!.value
+    : revision;
+type Param = string | number | null;
+export const all = <T>(sql: string, ...params: Param[]) => db.all<T>(sql, ...params);
+export const get = <T>(sql: string, ...params: Param[]) => db.get<T>(sql, ...params);
+export async function run(sql: string, ...params: Param[]) {
   revision++;
-  return db.prepare(sql).run(...params);
+  const result = await db.run(sql, ...params);
+  if (postgres) await db.run("UPDATE revision SET value = value + 1 WHERE id = 1");
+  return result;
 }
-export function transaction<T>(work: () => T): T {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = work();
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
-}
-export function closeDb() {
-  db.close();
-}
+export const transaction = <T>(work: () => Promise<T>) => db.transaction(work);
+export const closeDb = () => db.close();
 
 export interface Customer {
   id: string;
@@ -166,8 +149,8 @@ export interface MessageRow {
 }
 // A message ID is stored once, so a repeated platform update or a replayed
 // reply never shows the same text twice.
-export function saveMessage(m: MessageRow) {
-  run(
+export async function saveMessage(m: MessageRow) {
+  await run(
     "INSERT OR IGNORE INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     m.id,
     m.shipment_id,
@@ -179,12 +162,12 @@ export function saveMessage(m: MessageRow) {
     m.at,
   );
 }
-export const followUpMinutes = () => {
-  const value = Number(setting("follow_up_minutes"));
+export const followUpMinutes = async () => {
+  const value = Number(await setting("follow_up_minutes"));
   return Number.isFinite(value) && value >= 0.01 && value <= 10_080 ? value : 15;
 };
-export function setSetting(key: string, value: string) {
-  run(
+export async function setSetting(key: string, value: string) {
+  await run(
     "INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
     key,
     value,
@@ -194,11 +177,11 @@ export function setSetting(key: string, value: string) {
 export const shipment = (id: string) =>
   get<ShipmentRow>("SELECT * FROM shipments WHERE id = ?", id);
 export const lines = (s: ShipmentRow) => JSON.parse(s.items) as Line[];
-export const setting = (key: string) =>
-  get<{ value: string }>("SELECT value FROM settings WHERE key = ?", key)?.value;
+export const setting = async (key: string) =>
+  (await get<{ value: string }>("SELECT value FROM settings WHERE key = ?", key))?.value;
 
-export function lane(origin: string, destination: string) {
-  return get<Lane>(
+export async function lane(origin: string, destination: string) {
+  return await get<Lane>(
     "SELECT * FROM lanes WHERE (origin = ? AND destination = ?) OR (origin = ? AND destination = ?)",
     origin,
     destination,
@@ -207,8 +190,8 @@ export function lane(origin: string, destination: string) {
   );
 }
 
-export function addHistory(shipmentId: string, actor: string, summary: string) {
-  run(
+export async function addHistory(shipmentId: string, actor: string, summary: string) {
+  await run(
     "INSERT INTO history (shipment_id, at, actor, summary) VALUES (?, ?, ?, ?)",
     shipmentId,
     Date.now(),
@@ -218,9 +201,9 @@ export function addHistory(shipmentId: string, actor: string, summary: string) {
 }
 
 // Units of a SKU held for shipments other than the given one.
-export function reservedElsewhere(sku: string, exceptShipment: string) {
+export async function reservedElsewhere(sku: string, exceptShipment: string) {
   let total = 0;
-  for (const row of all<{ reserved: string }>(
+  for (const row of await all<{ reserved: string }>(
     "SELECT reserved FROM shipments WHERE reserved IS NOT NULL AND id != ?",
     exceptShipment,
   ))
@@ -231,14 +214,18 @@ export function reservedElsewhere(sku: string, exceptShipment: string) {
 
 // Shipment numbers keep counting up across "Reset all TMS data", because the
 // operations platform remembers every shipment ID it has already seen.
-export function nextShipmentId() {
+export async function nextShipmentId() {
   const highest =
-    get<{ n: number | null }>("SELECT MAX(CAST(SUBSTR(id, 5) AS INTEGER)) AS n FROM shipments")
-      ?.n ?? 0;
+    (
+      await get<{ n: number | null }>(
+        "SELECT MAX(CAST(SUBSTR(id, 5) AS INTEGER)) AS n FROM shipments",
+      )
+    )?.n ?? 0;
   const last =
-    get<{ value: number }>("SELECT value FROM counters WHERE name = 'shipment'")?.value ?? 10481;
+    (await get<{ value: number }>("SELECT value FROM counters WHERE name = 'shipment'"))?.value ??
+    10481;
   const next = Math.max(highest, last) + 1;
-  run(
+  await run(
     "INSERT INTO counters VALUES ('shipment', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value",
     next,
   );
@@ -277,42 +264,44 @@ export function demoShipment() {
   };
 }
 
-export function createShipment(input: ReturnType<typeof demoShipment>, actor: string) {
-  const id = nextShipmentId();
-  const now = Date.now();
-  run(
-    `INSERT INTO shipments (id, customer_id, origin, destination, items, declared_pallets, declared_weight_lb,
+export async function createShipment(input: ReturnType<typeof demoShipment>, actor: string) {
+  return transaction(async () => {
+    const id = await nextShipmentId();
+    const now = Date.now();
+    await run(
+      `INSERT INTO shipments (id, customer_id, origin, destination, items, declared_pallets, declared_weight_lb,
       trailer, rate_cents, accessorial_cents, driver_id, pickup_from, pickup_to, deliver_from, deliver_to,
       status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    id,
-    input.customer_id,
-    input.origin,
-    input.destination,
-    JSON.stringify(input.items),
-    input.declared_pallets,
-    input.declared_weight_lb,
-    input.trailer,
-    input.rate_cents,
-    input.accessorial_cents,
-    input.driver_id,
-    input.pickup_from,
-    input.pickup_to,
-    input.deliver_from,
-    input.deliver_to,
-    "New",
-    now,
-    now,
-  );
-  addHistory(id, actor, "Shipment created");
-  return id;
+      id,
+      input.customer_id,
+      input.origin,
+      input.destination,
+      JSON.stringify(input.items),
+      input.declared_pallets,
+      input.declared_weight_lb,
+      input.trailer,
+      input.rate_cents,
+      input.accessorial_cents,
+      input.driver_id,
+      input.pickup_from,
+      input.pickup_to,
+      input.deliver_from,
+      input.deliver_to,
+      "New",
+      now,
+      now,
+    );
+    await addHistory(id, actor, "Shipment created");
+    return id;
+  });
 }
 
-function seed() {
-  const rows = (table: string, values: Param[][]) => {
+async function seed() {
+  const rows = async (table: string, values: Param[][]) => {
     const marks = values[0].map(() => "?").join(",");
-    for (const value of values) run(`INSERT INTO ${table} VALUES (${marks})`, ...value);
+    for (const value of values) await run(`INSERT INTO ${table} VALUES (${marks})`, ...value);
   };
-  rows("customers", [
+  await rows("customers", [
     [
       "cust-northwind",
       "Northwind Electronics",
@@ -336,7 +325,7 @@ function seed() {
       "Los Angeles",
     ],
   ]);
-  rows("locations", [
+  await rows("locations", [
     ["San Jose", "1450 Technology Dr, San Jose, CA 95110"],
     ["Los Angeles", "2100 E 7th St, Los Angeles, CA 90021"],
     ["Oakland", "100 Maritime St, Oakland, CA 94607"],
@@ -346,7 +335,7 @@ function seed() {
     ["San Diego", "8800 Siempre Viva Rd, San Diego, CA 92154"],
     ["Sacramento", "1700 Richards Blvd, Sacramento, CA 95811"],
   ]);
-  rows("lanes", [
+  await rows("lanes", [
     ["San Jose", "Los Angeles", 340, 55, 4800],
     ["San Jose", "San Diego", 460, 55, 4800],
     ["San Jose", "Sacramento", 120, 55, 800],
@@ -356,14 +345,14 @@ function seed() {
     ["Fresno", "Phoenix", 590, 58, 0],
     ["Los Angeles", "San Diego", 120, 50, 0],
   ]);
-  rows("vehicles", [
+  await rows("vehicles", [
     ["TRK-204", "dry-van", 42000, 3500, 26, 5],
     ["TRK-311", "dry-van", 42000, 3500, 26, 5],
     ["TRK-207", "dry-van", 40000, 3400, 24, 5],
     ["TRK-118", "reefer", 38000, 3200, 24, 4.5],
     ["TRK-402", "flatbed", 46000, 3000, 22, 5.5],
   ]);
-  rows("drivers", [
+  await rows("drivers", [
     [
       "drv-chen",
       "Michael Chen",
@@ -425,7 +414,7 @@ function seed() {
       72000,
     ],
   ]);
-  rows("inventory", [
+  await rows("inventory", [
     ["ELEC-TAB-10", "10-inch tablet, retail carton", "San Jose DC", 2400, 36, 48, 40, 60, 33.6, 48],
     ["ELEC-SPK-02", "Bluetooth speaker, 4-pack", "San Jose DC", 900, 60, 48, 40, 54, 9.5, 45],
     ["OUT-TNT-04", "4-person tent", "Oakland DC", 340, 24, 48, 40, 62, 18, 45],
@@ -443,7 +432,7 @@ function seed() {
       45,
     ],
   ]);
-  const past = (
+  const past = async (
     id: string,
     customer: string,
     origin: string,
@@ -458,7 +447,7 @@ function seed() {
     ageHours: number,
   ) => {
     const at = Date.now() - ageHours * hour;
-    run(
+    await run(
       `INSERT INTO shipments (id, customer_id, origin, destination, items, declared_pallets, declared_weight_lb,
         trailer, rate_cents, accessorial_cents, driver_id, pickup_from, pickup_to, deliver_from, deliver_to,
         status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,'dry-van',?,10000,?,?,?,?,?,?,?,?)`,
@@ -479,9 +468,9 @@ function seed() {
       at,
       at,
     );
-    addHistory(id, "dispatcher", "Shipment created");
+    await addHistory(id, "dispatcher", "Shipment created");
   };
-  past(
+  await past(
     "SHP-10479",
     "cust-pacific",
     "Los Angeles",
@@ -495,7 +484,7 @@ function seed() {
     "Delivered",
     52,
   );
-  past(
+  await past(
     "SHP-10480",
     "cust-sierra",
     "Fresno",
@@ -509,7 +498,7 @@ function seed() {
     "In transit",
     9,
   );
-  past(
+  await past(
     "SHP-10481",
     "cust-evergreen",
     "Oakland",
@@ -523,30 +512,37 @@ function seed() {
     "Delivered",
     30,
   );
-  rows("settings", [
+  await rows("settings", [
     ["fuel_cents_per_gallon", "500"],
     ["follow_up_minutes", "15"],
   ]);
 }
 
-export function resetData() {
-  for (const table of [
-    "customers",
-    "locations",
-    "lanes",
-    "vehicles",
-    "drivers",
-    "inventory",
-    "shipments",
-    "history",
-    "events",
-    "gateway",
-    "gateway_sequence",
-    "messages",
-    "settings",
-  ])
-    run(`DELETE FROM ${table}`);
-  seed();
+export async function resetData() {
+  return transaction(async () => {
+    for (const table of [
+      "customers",
+      "locations",
+      "lanes",
+      "vehicles",
+      "drivers",
+      "inventory",
+      "shipments",
+      "history",
+      "events",
+      "gateway",
+      "gateway_sequence",
+      "messages",
+      "settings",
+    ])
+      await run(`DELETE FROM ${table}`);
+    await seed();
+  });
 }
 
-if (!get("SELECT 1 FROM customers LIMIT 1")) seed();
+export async function initialize() {
+  await transaction(async () => {
+    if (!(await get("SELECT 1 FROM customers LIMIT 1"))) await seed();
+  });
+}
+if (!postgres) await initialize();
