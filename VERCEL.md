@@ -10,7 +10,7 @@ Import the **repository root** as one Vercel project. `vercel.json` defines thre
 
 TMS pages require HTTP Basic authentication: user `tms`, password `TMS_TOKEN`. Its gateway and `/tms/simulate` use bearer `TMS_TOKEN`. The web app retains Neon authentication and its operator/viewer allowlists. Bindings provide private reachability; the application tokens still authenticate service calls.
 
-Two private queue subscribers run background work. `tms-events` posts operational events to Board and delivers them to the worker. `shipment-steps` executes one worker transition per message and requeues Factory polling. Each subscriber declares its own binding: `tms-events → worker` and `shipment-steps → tms`. Neither has a public rewrite.
+Two private queue subscribers run background work. `tms-events` posts operational events to Board and delivers them to the worker. `shipment-steps` executes one worker transition per message and requeues Factory polling. Each subscriber is a function inside a service, declared as a `queue/v2beta` trigger under that service's `functions` in `vercel.json`: `apps/tms/api/events.ts` consumes `tms-events` and `apps/worker/api/steps.ts` consumes `shipment-steps`. A subscriber uses its service's bindings, so `tms-events` reaches the worker through `WORKER_URL` and `shipment-steps` reaches TMS through `TMS_URL`. Neither has a public rewrite.
 
 ## Persistent state
 
@@ -39,7 +39,7 @@ Set these project variables before starting the services:
 - `NEON_AUTH_BASE_URL`, `NEON_AUTH_COOKIE_SECRET` (32+ characters), `NEON_REALTIME_URL`, and `NEON_REALTIME_SECRET` for the existing authenticated web app.
 - `OPERATIONS_OPERATOR_IDS` and/or `OPERATIONS_VIEWER_IDS` to grant shipment access.
 
-**Do not configure `WORKER_URL` or `TMS_URL` in Vercel, local env files used by `vercel dev`, or build settings.** Service and subscriber bindings inject these at runtime. Existing standalone launch scripts may continue to provide explicit URLs outside services mode. `DIRECT_DATABASE_URL` is only needed by the migration command.
+**Do not configure `WORKER_URL` or `TMS_URL` in Vercel, local env files used by `vercel dev`, or build settings.** Service bindings inject these at runtime, for the queue subscribers as well. Existing standalone launch scripts may continue to provide explicit URLs outside services mode. `DIRECT_DATABASE_URL` is only needed by the migration command.
 
 Production uses the hosted Vercel Board with Vercel OIDC or the existing `BOARD_TOKEN`/`BOARD_URL` integration. Optional Factory settings remain `FACTORY_API_KEY` and `FACTORY_COMPUTER_ID`. Local `vercel dev` uses an in-memory Board unless a hosted Board or `BOARD_URL` is explicitly configured. It still uses Postgres and durable local queue emulation.
 

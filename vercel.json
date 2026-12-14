@@ -13,7 +13,18 @@
         }
       ],
       "entrypoint": "src/app.ts",
-      "framework": "hono"
+      "framework": "hono",
+      "functions": {
+        "api/events.ts": {
+          "triggers": [
+            {
+              "type": "queue/v2beta",
+              "topic": "tms-events",
+              "maxDeliveries": 200000
+            }
+          ]
+        }
+      }
     },
     "worker": {
       "root": "apps/worker",
@@ -27,7 +38,18 @@
         }
       ],
       "entrypoint": "src/main.ts",
-      "framework": "hono"
+      "framework": "hono",
+      "functions": {
+        "api/steps.ts": {
+          "triggers": [
+            {
+              "type": "queue/v2beta",
+              "topic": "shipment-steps",
+              "maxDeliveries": 200000
+            }
+          ]
+        }
+      }
     },
     "web": {
       "root": "apps/web",
@@ -56,45 +78,5 @@
         "service": "web"
       }
     }
-  ],
-  "subscribers": {
-    "tms-events": {
-      "root": "apps/tms",
-      "entrypoint": "api/events.ts",
-      "runtime": "node",
-      "topics": [
-        {
-          "topic": "tms-events",
-          "maxDeliveries": 200000
-        }
-      ],
-      "bindings": [
-        {
-          "type": "service",
-          "service": "worker",
-          "format": "url",
-          "env": "WORKER_URL"
-        }
-      ]
-    },
-    "shipment-steps": {
-      "root": "apps/worker",
-      "entrypoint": "api/steps.ts",
-      "runtime": "node",
-      "topics": [
-        {
-          "topic": "shipment-steps",
-          "maxDeliveries": 200000
-        }
-      ],
-      "bindings": [
-        {
-          "type": "service",
-          "service": "tms",
-          "format": "url",
-          "env": "TMS_URL"
-        }
-      ]
-    }
-  }
+  ]
 }
