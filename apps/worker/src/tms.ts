@@ -26,6 +26,18 @@ export function deploymentOrigin(host: string | undefined) {
   return (local ? "http://" : "https://") + host;
 }
 
+export function tmsServiceOrigin(env: NodeJS.ProcessEnv, hosted: boolean) {
+  if (env.TMS_URL) return env.TMS_URL;
+  if (!hosted) return undefined;
+  // Deployment-specific URLs can require Vercel login even in production.
+  // The public production origin already routes /tms to this project's TMS.
+  if (env.VERCEL_ENV === "production") {
+    const origin = env.APP_ORIGIN ?? deploymentOrigin(env.VERCEL_PROJECT_PRODUCTION_URL);
+    if (origin) return origin;
+  }
+  return deploymentOrigin(env.VERCEL_URL);
+}
+
 async function dispatchReceipt(response: Response) {
   if (response.status === 410) return "expired" as const;
   if (!response.ok) throw new Error("Dispatch outcome unknown");

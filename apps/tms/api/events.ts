@@ -18,13 +18,28 @@ const consume = queue.handleCallback<{ id: string }>(
       source: row.source,
       data: JSON.parse(row.data),
     };
-    const boardId = await postEvent(event);
+    let boardId: string;
+    try {
+      boardId = await postEvent(event);
+    } catch (error) {
+      await run(
+        "UPDATE events SET board_status='failed', board_detail=? WHERE id=?",
+        error instanceof Error ? error.message.slice(0, 300) : "Board unavailable",
+        id,
+      );
+      throw error;
+    }
     await run("UPDATE events SET board_status='posted', board_detail=? WHERE id=?", boardId, id);
     const result = await deliver(event);
     if (result.status === "deferred") throw new Error(result.detail);
     await team.as("tms").reply(boardId, `Worker ${result.status}: ${result.detail}`);
   },
-  { retry: () => ({ afterSeconds: 5 }) },
+  {
+    retry: (error) => {
+      console.error("TMS event delivery failed:", error instanceof Error ? error.message : error);
+      return { afterSeconds: 5 };
+    },
+  },
 );
 
 // Hono services build only their entrypoint. This consumer is its own

@@ -7,7 +7,15 @@ const consume = queue.handleCallback<{ id: string; job: number }>(
   async ({ id, job }) => {
     await worker.process(id, job);
   },
-  { retry: () => ({ afterSeconds: 5 }) },
+  {
+    retry: (error) => {
+      console.error(
+        "Shipment step delivery failed:",
+        error instanceof Error ? error.message : error,
+      );
+      return { afterSeconds: 5 };
+    },
+  },
 );
 
 export default new Hono().post("/*", (c) => consume(c.req.raw));

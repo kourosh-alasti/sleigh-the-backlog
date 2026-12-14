@@ -3,7 +3,7 @@ import { serve } from "@hono/node-server";
 import { api } from "./api.ts";
 import { Collaboration, factoryClient, shipmentBoard } from "./collaboration.ts";
 import { gatewayInterpreter } from "./interpret-model.ts";
-import { deploymentOrigin, httpTms, tmsGatewayUrl } from "./tms.ts";
+import { httpTms, tmsGatewayUrl, tmsServiceOrigin } from "./tms.ts";
 import { Worker } from "./worker.ts";
 
 const env = process.env;
@@ -18,8 +18,8 @@ const messageModel = env.AI_GATEWAY_API_KEY
   ? (env.COMMS_MODEL ?? "anthropic/claude-haiku-5.5")
   : undefined;
 // An explicit TMS_URL always wins. On Vercel there is no worker-to-TMS binding,
-// so fall back to this deployment's public address.
-const tmsOrigin = env.TMS_URL ?? (serverless ? deploymentOrigin(env.VERCEL_URL) : undefined);
+// so fall back to the public production origin or this deployment's address.
+const tmsOrigin = tmsServiceOrigin(env, serverless);
 if ((hostname !== "127.0.0.1" || computerId || hosted || tmsOrigin || messageModel) && !token)
   throw new Error("Set WORKER_TOKEN for hosted integrations or non-loopback access");
 if (computerId && !env.FACTORY_API_KEY)
