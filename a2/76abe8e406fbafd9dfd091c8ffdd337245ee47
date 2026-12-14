@@ -1,0 +1,31 @@
+apps/worker/src/workflow.ts
+  s_1ca4d5be1b6fbb::t_9100aa0ef678e1 78-81
+apps/worker/src/worker.ts
+  s_1ca4d5be1b6fbb::t_9100aa0ef678e1 313
+  s_1ca4d5be1b6fbb::t_87af9c3a90d952 6,234-242
+apps/worker/test/api.test.ts
+  s_1ca4d5be1b6fbb::t_49d13b72d5574f 1156-1161
+  s_1ca4d5be1b6fbb::t_59cdd89f036f6b 1142-1155,1162-1167
+packages/workstreams/src/database.ts
+  s_1ca4d5be1b6fbb::t_9100aa0ef678e1 19-20,31-33,35,109-111,115-124,143
+  s_1ca4d5be1b6fbb::t_49d13b72d5574f 112-114
+  s_1ca4d5be1b6fbb::t_87af9c3a90d952 134-138
+apps/worker/test/vercel.test.ts
+  s_1ca4d5be1b6fbb::t_49d13b72d5574f 26-59,118-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a276abe8e406fbafd9dfd091c8ffdd337245ee47",
+  "prompts": {},
+  "sessions": {
+    "s_1ca4d5be1b6fbb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a271d1-6ce0-7f51-962a-32258c48077e",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
