@@ -19,7 +19,8 @@
         "WORKER_URL",
         "WORKER_TOKEN",
         "WORKER_PORT",
-        "OPERATIONS_*"
+        "OPERATIONS_*",
+        "DEMO_ACCOUNT_*"
       ],
       "persistent": true
     },

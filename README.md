@@ -15,6 +15,8 @@ For a local walkthrough with Node 24.18+ and pnpm, run `pnpm install --frozen-lo
 
 Follow the Neon setup below. Sign in, copy the account ID from `/account`, then set `OPERATIONS_OPERATOR_IDS` for users who can approve, reject and retry, or `OPERATIONS_VIEWER_IDS` for read-only users. Both are comma-separated Neon user IDs. Access covers **every shipment on the connected worker**. Unlisted accounts retain only the account page. Decisions record the session user ID.
 
+To offer **Sign in with demo account** on the sign-in page, create a dedicated account at `/sign-up`, then set `DEMO_ACCOUNT_EMAIL` and `DEMO_ACCOUNT_PASSWORD`. Anyone who can reach the page can use it, so prefer adding its ID to `OPERATIONS_VIEWER_IDS`. Without both variables the button is hidden.
+
 Web retries never accept Factory session IDs. After an interrupted Factory launch, first check whether a session already exists. If it does, a worker administrator must verify it belongs to the shipment and attach it through the [private worker API](apps/worker/README.md#events-and-decisions). A web retry of the launch creates a new session.
 
 Set `WORKER_URL` (default `http://127.0.0.1:3100`) and the same `WORKER_TOKEN` as the worker. Keep the worker private. Start the current worker and web app together with `pnpm dev`, or start their built services separately. The web app needs the expanded list summaries from this worker version. Sign in to open `/operations`. The app proxies snapshots and live events through Hono. Board messages and optional Factory reviews come from the worker's activity history. The mock TMS remains the source of shipment and driver events.

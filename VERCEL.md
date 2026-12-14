@@ -40,6 +40,7 @@ Set these project variables before starting the services:
 - `APP_ORIGIN`: the full public origin, also registered as trusted in Neon Auth.
 - `NEON_AUTH_BASE_URL`, `NEON_AUTH_COOKIE_SECRET` (32+ characters), `NEON_REALTIME_URL`, and `NEON_REALTIME_SECRET` for the existing authenticated web app.
 - `OPERATIONS_OPERATOR_IDS` and/or `OPERATIONS_VIEWER_IDS` to grant shipment access.
+- `DEMO_ACCOUNT_EMAIL` and `DEMO_ACCOUNT_PASSWORD` (optional) to show a shared demo login on the sign-in page. Anyone who can reach the page can use it.
 
 **Do not configure `WORKER_URL` or `TMS_URL` in Vercel, local env files used by `vercel dev`, or build settings.** The service binding injects `WORKER_URL` at runtime, for the queue subscribers as well, and the worker derives the TMS address from `VERCEL_URL`. A configured `TMS_URL` would override that address. Existing standalone launch scripts may continue to provide explicit URLs outside services mode. `DIRECT_DATABASE_URL` is only needed by the migration command.
 

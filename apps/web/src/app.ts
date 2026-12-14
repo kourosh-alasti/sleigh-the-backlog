@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { serve } from "@hono/node-server";
 import { workerClient } from "@sleigh/workstreams";
+import { demoAccount } from "./demo-account.ts";
 import { accessFor, operations } from "./operations.ts";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -83,6 +84,20 @@ app.post("/sign-in", async (c) => {
     if (error.status === 403)
       return c.html(await signInView("Check whether you need to verify your email."), 403);
     return c.html(await signInView("Sign-in failed. Please try again."), 400);
+  }
+  return c.redirect("/", 303);
+});
+
+app.post("/sign-in/demo", async (c) => {
+  const account = demoAccount();
+  if (!account) return c.notFound();
+  const { error } = await auth.signIn.email(account);
+  if (error) {
+    console.error(`Demo sign-in failed (${error.status})`);
+    return c.html(
+      await signInView("The demo account is unavailable. Please try again later."),
+      503,
+    );
   }
   return c.redirect("/", 303);
 });

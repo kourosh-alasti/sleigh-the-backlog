@@ -1,4 +1,5 @@
 import { html } from "hono/html";
+import { demoAccount } from "./demo-account.ts";
 
 function layout(title: string, content: ReturnType<typeof html>) {
   return html`<!doctype html>
@@ -70,6 +71,13 @@ function layout(title: string, content: ReturnType<typeof html>) {
           button:hover {
             background: #103c32;
           }
+          button.secondary {
+            background: #fff;
+            color: #174e41;
+          }
+          button.secondary:hover {
+            background: #f1f6f3;
+          }
           :focus-visible {
             outline: 2px solid #185db5;
             outline-offset: 3px;
@@ -104,6 +112,13 @@ export function signInView(message?: string, notice?: string) {
         /></label>
         <button type="submit">Sign in</button>
       </form>
+      ${
+        demoAccount()
+          ? html`<form method="post" action="/sign-in/demo">
+              <button type="submit" class="secondary">Sign in with demo account</button>
+            </form>`
+          : ""
+      }
       <p>New here? <a href="/sign-up">Create an account</a></p>`,
   );
 }
