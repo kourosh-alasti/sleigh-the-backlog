@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import type { send } from "@vercel/queue";
 
@@ -21,6 +22,41 @@ test(
     await pool.query(
       await readFile(new URL("../../../migrations/001-services.sql", import.meta.url), "utf8"),
     );
+    await t.test("eight independent shipment locks retain query capacity", () => {
+      const databaseUrl = new URL("../../../packages/workstreams/src/database.ts", import.meta.url)
+        .href;
+      const child = spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          `
+        import assert from "node:assert/strict";
+        const { Database } = await import(${JSON.stringify(databaseUrl)});
+        const db = new Database("worker", ":memory:", "");
+        let entered = 0, release;
+        const gate = new Promise(resolve => { release = resolve; });
+        try {
+          const values = await Promise.all(Array.from({ length: 8 }, (_, n) => db.lock("capacity-" + n, async () => {
+            if (++entered === 6) release();
+            await gate;
+            const value = await db.get("SELECT ?::integer AS n", n);
+            await db.transaction(async () => {
+              assert.equal((await db.get("SELECT ?::integer AS n", n)).n, n);
+            });
+            return value.n;
+          })));
+          assert.deepEqual(values, [0, 1, 2, 3, 4, 5, 6, 7]);
+          console.log("completed eight operations");
+        } finally { await db.close(); }
+      `,
+        ],
+        { encoding: "utf8", timeout: 6000 },
+      );
+      assert.equal(child.error, undefined, "concurrent operations must finish within six seconds");
+      assert.equal(child.status, 0, child.stderr);
+      assert.match(child.stdout, /completed eight operations/);
+    });
     const { Worker } = await import("../src/worker.ts");
     const { example } = await import("../src/example.ts");
     const { Collaboration, shipmentBoard } = await import("../src/collaboration.ts");
@@ -77,6 +113,83 @@ test(
       await second.get(refusedId),
       undefined,
       "failed queue publication rolls back new work",
+    );
+
+    await t.test(
+      "queue redelivery blocks duplicate Factory launches but reconciled retries can proceed",
+      async () => {
+        let launches = 0;
+        let rejectLaunch = true;
+        const queued: { id: string; job: number }[] = [];
+        const publishFactory = (async (_topic: string, payload: unknown) => {
+          queued.push(payload as { id: string; job: number });
+          return { messageId: randomUUID() };
+        }) as typeof send;
+        const factory = {
+          async start() {
+            launches++;
+            if (rejectLaunch) throw new Error("Factory unavailable");
+            return "fresh-session";
+          },
+          async send() {},
+          async review() {
+            return undefined;
+          },
+        };
+        const remote = new Worker(
+          ":memory:",
+          new Collaboration(shipmentBoard("memory"), factory),
+          0,
+          undefined,
+          publishFactory,
+        );
+        try {
+          const retryId = "launch-retry-" + randomUUID();
+          await remote.create(shipmentSchema.parse(example(retryId)));
+          const initialJob = queued.shift()!;
+          await assert.rejects(
+            () => remote.process(initialJob.id, initialJob.job),
+            /Factory unavailable/,
+          );
+          await remote.process(initialJob.id, initialJob.job);
+          const failed = (await remote.get(retryId))!;
+          assert.equal(failed.status, "failed");
+          assert.equal(launches, 1, "automatic redelivery cannot launch again");
+          rejectLaunch = false;
+          await remote.send(retryId, failed.version, { type: "retry" });
+          const retryJob = queued.shift()!;
+          await remote.process(retryJob.id, retryJob.job);
+          assert.equal(launches, 2, "an explicit reconciled retry can start a fresh session");
+          assert.equal((await remote.get(retryId))?.factory?.sessionId, "fresh-session");
+          await remote.process(initialJob.id, initialJob.job);
+          assert.equal(launches, 2, "stale launch jobs remain harmless");
+
+          queued.length = 0;
+          rejectLaunch = true;
+          const attachId = "launch-attach-" + randomUUID();
+          await remote.create(shipmentSchema.parse(example(attachId)));
+          const attachJob = queued.shift()!;
+          await assert.rejects(
+            () => remote.process(attachJob.id, attachJob.job),
+            /Factory unavailable/,
+          );
+          await remote.process(attachJob.id, attachJob.job);
+          const attachFailed = (await remote.get(attachId))!;
+          await remote.send(attachId, attachFailed.version, {
+            type: "retry",
+            factorySessionId: "verified-existing-session",
+          });
+          const resumeJob = queued.shift()!;
+          await remote.process(resumeJob.id, resumeJob.job);
+          assert.equal(launches, 3, "attaching an existing session must bypass session creation");
+          assert.equal(
+            (await remote.get(attachId))?.factory?.sessionId,
+            "verified-existing-session",
+          );
+        } finally {
+          await remote.close();
+        }
+      },
     );
 
     const db = await import("../../tms/src/db.ts");

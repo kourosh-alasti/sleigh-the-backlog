@@ -1139,3 +1139,29 @@ test("delivery during a held trip revision closes both exceptions and retains th
   assert.equal(last?.status, "closed");
   assert.equal(last?.exceptions.at(-1)?.status, "superseded");
 });
+
+test("concurrent SQLite commands cannot overwrite an acknowledged event", async (t) => {
+  const worker = new Worker(":memory:", new Collaboration(shipmentBoard("memory")), 1);
+  t.after(() => worker.close());
+  const id = "concurrent-commands";
+  await worker.create(shipmentSchema.parse(example(id)));
+  const offered = await settled(worker, id);
+  const events = [5, 9].map((delayMinutes, index) => ({
+    type: "disruption" as const,
+    sourceEventId: "concurrent-" + index,
+    reason: "concurrent-" + index,
+    delayMinutes,
+    expenseCents: 0,
+  }));
+  const results = await Promise.allSettled(
+    events.map((event) => worker.send(id, offered.version, event)),
+  );
+  const accepted = results.findIndex((result) => result.status === "fulfilled");
+  const rejected = results.find((result) => result.status === "rejected");
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.ok(rejected?.status === "rejected");
+  assert.match(rejected.reason.message, /changed or busy/);
+  const completed = await settled(worker, id);
+  assert.deepEqual(completed.acceptedEventIds, [events[accepted].sourceEventId]);
+  assert.equal(completed.delayMinutes, events[accepted].delayMinutes);
+});

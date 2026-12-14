@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { reservationFeasible, scheduleDispatch } from "./operations.ts";
 import { assess } from "./exceptions.ts";
 import type { Tms } from "./tms.ts";
-import { Database, postgres, serverless } from "@sleigh/workstreams/database";
+import { Database, DatabaseBusy, postgres, serverless } from "@sleigh/workstreams/database";
 import { send as enqueue } from "@vercel/queue";
 import {
   restoreTripIds,
@@ -231,7 +231,15 @@ export class Worker {
       (polling || (run.step === "review" && !run.inquiry)) && !run.event ? 5000 : this.interval;
     this.timers.set(
       id,
-      setTimeout(async () => void (await this.tick(id)), delay),
+      setTimeout(async () => {
+        try {
+          await this.db.lock(id, () => this.tick(id));
+        } catch (error) {
+          if (!(error instanceof DatabaseBusy)) throw error;
+          const latest = await this.read(id);
+          if (latest) await this.schedule(latest);
+        }
+      }, delay),
     );
   }
   private async persist(run: Run, create = false, polling = false) {
@@ -302,6 +310,7 @@ export class Worker {
     });
   }
   private async tick(id: string) {
+    if (this.stopped) return;
     this.timers.delete(id);
     this.busy.add(id);
     const run = (await this.read(id))!;

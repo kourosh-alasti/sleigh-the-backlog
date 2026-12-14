@@ -16,6 +16,8 @@ export class DatabaseBusy extends Error {}
 export class Database {
   private sqlite?: DatabaseSync;
   private pool?: Pool;
+  private lockPool?: Pool;
+  private locks = new Map<string, Promise<void>>();
   private context = new AsyncLocalStorage<PoolClient | true>();
   private pending: Promise<unknown> = Promise.resolve();
   private namespace: "tms" | "worker";
@@ -26,7 +28,11 @@ export class Database {
       if (!process.env.DATABASE_URL)
         throw new Error("Set DATABASE_URL for persistent service state");
       this.pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+      // Lock holders must never consume the connections needed to commit
+      // their checkpoints. Bound each pool independently.
+      this.lockPool = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
       attachDatabasePool(this.pool);
+      attachDatabasePool(this.lockPool);
     } else {
       if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
       this.sqlite = new DatabaseSync(path);
@@ -100,8 +106,22 @@ export class Database {
   // Keep the lock in a separate transaction: step checkpoints must commit
   // before invoking external systems, even if the function later crashes.
   async lock<T>(key: string, work: () => Promise<T>): Promise<T> {
-    if (!this.pool) return work();
-    const client = await this.pool.connect();
+    if (!this.lockPool) {
+      const previous = this.locks.get(key);
+      let release!: () => void;
+      const current = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      this.locks.set(key, current);
+      await previous;
+      try {
+        return await work();
+      } finally {
+        release();
+        if (this.locks.get(key) === current) this.locks.delete(key);
+      }
+    }
+    const client = await this.lockPool.connect();
     try {
       await client.query("BEGIN");
       const { rows } = await client.query(
@@ -111,12 +131,15 @@ export class Database {
       if (!rows[0].locked) throw new DatabaseBusy("Shipment changed or busy; retry this job");
       return await work();
     } finally {
-      await client.query("ROLLBACK");
-      client.release();
+      try {
+        await client.query("ROLLBACK");
+      } finally {
+        client.release();
+      }
     }
   }
   async close() {
     this.sqlite?.close();
-    await this.pool?.end();
+    await Promise.all([this.pool?.end(), this.lockPool?.end()]);
   }
 }
