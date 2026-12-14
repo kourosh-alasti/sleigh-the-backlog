@@ -46,20 +46,25 @@ let ready: Promise<unknown> | undefined;
 // Registers the event schema. This is also the board's first use, which is
 // what starts the watcher above.
 export function startBoard() {
-  ready ??= Promise.all([
-    team.createSchema({
-      name: "tms-event",
-      version: 1,
-      description: "An operational event emitted by the mock TMS",
-      schema: eventSchema,
-    }),
-    team.createSchema({
-      name: "tms-message",
-      version: 1,
-      description: "A message a driver, warehouse or customer sent through the mock TMS",
-      schema: messageSchema,
-    }),
-  ]);
+  // Hosted deployments can post to an existing Board, but cannot provision
+  // one or register schemas. Run board:setup once with the team's login.
+  ready ??=
+    serverless && boardMode === "hosted"
+      ? Promise.all([team.schema("tms-event@1"), team.schema("tms-message@1")])
+      : Promise.all([
+          team.createSchema({
+            name: "tms-event",
+            version: 1,
+            description: "An operational event emitted by the mock TMS",
+            schema: eventSchema,
+          }),
+          team.createSchema({
+            name: "tms-message",
+            version: 1,
+            description: "A message a driver, warehouse or customer sent through the mock TMS",
+            schema: messageSchema,
+          }),
+        ]);
   ready.catch(() => (ready = undefined));
   return ready;
 }

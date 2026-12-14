@@ -50,7 +50,7 @@ Set these project variables before starting the services:
 
 Production uses the hosted Vercel Board with Vercel OIDC or the existing `BOARD_TOKEN`/`BOARD_URL` integration. Optional Factory settings remain `FACTORY_API_KEY` and `FACTORY_COMPUTER_ID`. Local `vercel dev` uses an in-memory Board unless a hosted Board or `BOARD_URL` is explicitly configured. It still uses Postgres and durable local queue emulation.
 
-Initialize the team's default hosted Board once from a logged-in Vercel account before deploying: `pnpm --filter @sleigh/tms exec vb whoami --scope <team>`. A project deployment cannot create the team's first Board. Confirm its production deployment has read/post access with `vb grants explain tms-events --project <project> --scope <team>`. Board post failures appear on the TMS event log and queue retries remain pending until setup is corrected.
+Initialize the team's hosted Board and event schemas once from a logged-in Vercel account before deploying: `VERCEL_ORG_ID=<team-id> pnpm --filter @sleigh/tms board:setup`. A project deployment cannot create the team's first Board or register schemas; runtime startup only reads the existing schemas. Confirm its production deployment has read/post access with `vb grants explain tms-events --project <project> --scope <team>`. Board post failures appear on the TMS event log and queue retries remain pending until setup is corrected.
 
 ## Build and test
 
