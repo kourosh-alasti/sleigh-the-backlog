@@ -1,0 +1,20 @@
+VERCEL.md
+  s_63d408f4c2242a::t_3674ef218e9a27 9,11,19,49,53
+  ai_agent 5-8,10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "acb02b7b7dd2c225c5f2b582ee7a9ebcfd50bf24",
+  "prompts": {},
+  "sessions": {
+    "s_63d408f4c2242a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27244-c5a6-79b3-8fa2-ae07d51fbca4",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
