@@ -1,0 +1,61 @@
+apps/worker/test/droid-tools.test.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 1-287
+apps/worker/package.json
+  ai_agent 20-21
+apps/worker/src/orchestration.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 1-402
+apps/worker/src/droid-board.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 1-125
+apps/worker/test/workflow.test.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 177,220
+apps/web/src/operations/execution.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 1-63
+packages/workstreams/src/index.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 102-119,121
+apps/worker/src/collaboration.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 5,9,19-20,37-56,67,131,160,163
+apps/web/src/operations/activity.tsx
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 1,15-27,93-182,185,213,244-246,256-293
+apps/web/src/operations/style.css
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 1126-1139
+apps/worker/test/orchestration.test.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 1-80,83-97,99-102,104-112,114-129,131-236
+apps/web/src/operations/detail.tsx
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 35
+apps/worker/README.md
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 50,52-54,71,87
+pnpm-lock.yaml
+  ai_agent 131-133
+apps/web/test/execution.test.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 1-112
+apps/worker/test/droid-board.test.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 1-108
+apps/web/src/operations/shared.tsx
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 17-23
+apps/worker/src/droid-tools.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 1-219
+apps/worker/src/operations.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 7,43
+apps/worker/src/workflow.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 14,32,172-175
+apps/worker/src/exceptions.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 6,28,56-63,75,121,192
+apps/worker/src/investigation.ts
+  s_1ca4d5be1b6fbb::t_b6b7f506a14769 1,43,47-52,95,100,129-156,158-159,167-171
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "30e65a9ada2a43e950b537b4d3676d9623f91eb8",
+  "prompts": {},
+  "sessions": {
+    "s_1ca4d5be1b6fbb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a271d1-6ce0-7f51-962a-32258c48077e",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
