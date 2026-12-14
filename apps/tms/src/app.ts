@@ -1,3 +1,5 @@
+import { serverless } from "@sleigh/workstreams/database";
+import { prefix, tmsPath } from "./paths.ts";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { basicAuth } from "hono/basic-auth";
@@ -9,7 +11,6 @@ import { boardMode, channel, startBoard, team } from "./board.ts";
 import { retryDeferred, workerConfigured } from "./bridge.ts";
 import {
   closeDb,
-  createShipment,
   currentRevision,
   defaultWindows,
   demoShipment,
@@ -19,7 +20,7 @@ import {
 } from "./db.ts";
 import { isEventType } from "./events.ts";
 import { gateway } from "./gateway.ts";
-import { fire } from "./simulate.ts";
+import { createAndNotify, fire } from "./simulate.ts";
 import * as views from "./views.ts";
 
 const port = Number(process.env.TMS_PORT ?? 3200);
@@ -27,13 +28,14 @@ const hostname = process.env.TMS_HOST ?? "127.0.0.1";
 // The fallback token only exists so a local demo needs no setup.
 const token = process.env.TMS_TOKEN ?? "local-tms-token";
 const loopback = hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1";
-if (!loopback && !process.env.TMS_TOKEN)
+if ((serverless || !loopback) && !process.env.TMS_TOKEN)
   throw new Error("Set TMS_TOKEN before listening beyond loopback");
 
 const status = () =>
-  `Board: ${boardMode} (#${channel}) · Worker: ${workerConfigured ? process.env.WORKER_URL : "not connected"}`;
-const boardNote =
-  boardMode === "hosted"
+  `Board: ${boardMode} (#${channel}) · Worker: ${workerConfigured ? "connected" : "not connected"}`;
+const boardNote = serverless
+  ? `Events are posted to #${channel} on Vercel Board and delivered to the worker by a durable queue.`
+  : boardMode === "hosted"
     ? `Each event is posted to the #${channel} channel on Vercel Board. A watcher on that channel passes it to the worker.`
     : `Each event is posted to the #${channel} channel on a Vercel Board kept inside this process. Set BOARD_URL or TMS_BOARD=hosted to post to a shared board.`;
 
@@ -42,7 +44,7 @@ const clientScript = `
 let seen;
 setInterval(async () => {
   try {
-    const { revision } = await (await fetch("/revision")).json();
+    const { revision } = await (await fetch("${tmsPath("/revision")}")).json();
     const typing = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
     if (seen !== undefined && revision !== seen && !typing) location.reload();
     else if (seen === undefined) seen = revision;
@@ -50,7 +52,7 @@ setInterval(async () => {
 }, 1500);
 `;
 
-const app = new Hono();
+export const app = new Hono().basePath(prefix);
 app.route("/api", gateway(token));
 
 // Lets scripts and teammates emit a mock event without the web page.
@@ -58,7 +60,7 @@ app.post("/simulate", bearerAuth({ token }), async (c) => {
   const body: any = await c.req.json().catch(() => null);
   if (!body || typeof body.shipmentId !== "string" || !isEventType(body.type))
     return c.json({ error: "Expected {shipmentId, type, data?}" }, 400);
-  if (!shipment(body.shipmentId)) return c.json({ error: "Unknown shipment" }, 404);
+  if (!(await shipment(body.shipmentId))) return c.json({ error: "Unknown shipment" }, 404);
   try {
     return c.json(await fire(body.shipmentId, body.type, body.data ?? {}, "simulator"), 202);
   } catch (error) {
@@ -67,7 +69,7 @@ app.post("/simulate", bearerAuth({ token }), async (c) => {
 });
 
 // The board's own routes. A hosted board calls these to wake the watcher.
-app.all("/board/*", (c) => team.fetch(c.req.raw));
+if (!serverless) app.all("/board/*", (c) => team.fetch(c.req.raw));
 
 // Pages and their forms can create shipments, emit events and reset data.
 // They stay open only for a browser on this machine, for the local demo.
@@ -77,7 +79,7 @@ app.all("/board/*", (c) => team.fetch(c.req.raw));
 const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?$/i;
 const signIn = basicAuth({ username: "tms", password: token });
 app.use((c, next) =>
-  loopback && localHost.test(c.req.header("host") ?? "") ? next() : signIn(c, next),
+  !serverless && loopback && localHost.test(c.req.header("host") ?? "") ? next() : signIn(c, next),
 );
 app.use(secureHeaders());
 app.use(csrf());
@@ -89,22 +91,24 @@ app.use(async (c, next) => {
 app.get("/client.js", (c) =>
   c.body(clientScript, 200, { "Content-Type": "text/javascript; charset=utf-8" }),
 );
-app.get("/revision", (c) => c.json({ revision: currentRevision() }));
+app.get("/revision", async (c) => c.json({ revision: await currentRevision() }));
 
-app.get("/", (c) => c.html(views.dashboard(status())));
-app.get("/shipments", (c) => c.html(views.shipmentsPage(status())));
-app.get("/shipments/new", (c) => c.html(views.newShipmentPage(status(), demoShipment())));
-app.get("/drivers", (c) => c.html(views.driversPage(status())));
-app.get("/vehicles", (c) => c.html(views.vehiclesPage(status())));
-app.get("/inventory", (c) => c.html(views.inventoryPage(status())));
-app.get("/customers", (c) => c.html(views.customersPage(status())));
-app.get("/simulator", (c) =>
-  c.html(views.simulatorPage(status(), c.req.query("shipment"), boardNote)),
+app.get("/", async (c) => c.html(await views.dashboard(status())));
+app.get("/shipments", async (c) => c.html(await views.shipmentsPage(status())));
+app.get("/shipments/new", async (c) =>
+  c.html(await views.newShipmentPage(status(), demoShipment())),
+);
+app.get("/drivers", async (c) => c.html(await views.driversPage(status())));
+app.get("/vehicles", async (c) => c.html(await views.vehiclesPage(status())));
+app.get("/inventory", async (c) => c.html(await views.inventoryPage(status())));
+app.get("/customers", async (c) => c.html(await views.customersPage(status())));
+app.get("/simulator", async (c) =>
+  c.html(await views.simulatorPage(status(), c.req.query("shipment"), boardNote)),
 );
 
-app.get("/shipments/:id", (c) => {
-  const s = shipment(c.req.param("id"));
-  return s ? c.html(views.shipmentPage(status(), s)) : c.notFound();
+app.get("/shipments/:id", async (c) => {
+  const s = await shipment(c.req.param("id"));
+  return s ? c.html(await views.shipmentPage(status(), s)) : c.notFound();
 });
 
 app.post("/shipments", async (c) => {
@@ -133,7 +137,7 @@ app.post("/shipments", async (c) => {
   };
   const problem = Object.values(windows).some((d) => Number.isNaN(d.getTime()))
     ? "Enter all four appointment times."
-    : !lane(draft.origin, draft.destination)
+    : !(await lane(draft.origin, draft.destination))
       ? `No lane on file between ${draft.origin} and ${draft.destination}.`
       : !(
             draft.items[0].quantity > 0 &&
@@ -145,16 +149,16 @@ app.post("/shipments", async (c) => {
         : !["dry-van", "reefer", "flatbed"].includes(draft.trailer)
           ? "Choose a trailer type."
           : undefined;
-  if (problem) return c.html(views.newShipmentPage(status(), draft, problem), 400);
-  const id = createShipment(
+  if (problem) return c.html(await views.newShipmentPage(status(), draft, problem), 400);
+  const id = await createAndNotify(
     {
       ...draft,
       ...Object.fromEntries(Object.entries(windows).map(([key, d]) => [key, d.toISOString()])),
     } as typeof draft,
     "dispatcher",
+    Boolean(form.notify),
   );
-  if (form.notify) await fire(id, "shipment.created", {}, "dispatcher");
-  return c.redirect("/shipments/" + id, 303);
+  return c.redirect(tmsPath("/shipments/" + id), 303);
 });
 
 app.post("/simulator/fire", async (c) => {
@@ -165,25 +169,28 @@ app.post("/simulator/fire", async (c) => {
     !form.returnTo.startsWith("//")
       ? form.returnTo
       : "/simulator";
-  if (typeof form.shipmentId !== "string" || !isEventType(form.type) || !shipment(form.shipmentId))
+  if (
+    typeof form.shipmentId !== "string" ||
+    !isEventType(form.type) ||
+    !(await shipment(form.shipmentId))
+  )
     return c.text("Unknown shipment or event type", 400);
   try {
     await fire(form.shipmentId, form.type, form, "simulator");
   } catch (error) {
     return c.text(error instanceof Error ? error.message : "Could not emit the event", 400);
   }
-  return c.redirect(back, 303);
+  return c.redirect(tmsPath(back), 303);
 });
 
 app.post("/simulator/demo", async (c) => {
-  const id = createShipment(demoShipment(), "dispatcher");
-  await fire(id, "shipment.created", {}, "dispatcher");
-  return c.redirect("/shipments/" + id, 303);
+  const id = await createAndNotify(demoShipment(), "dispatcher");
+  return c.redirect(tmsPath("/shipments/" + id), 303);
 });
 
-app.post("/simulator/reset", (c) => {
-  resetData();
-  return c.redirect("/simulator", 303);
+app.post("/simulator/reset", async (c) => {
+  await resetData();
+  return c.redirect(tmsPath("/simulator"), 303);
 });
 
 app.onError((error, c) => {
@@ -193,24 +200,28 @@ app.onError((error, c) => {
   return c.text("TMS error. Check the server log.", 500);
 });
 
-const server = serve({ fetch: app.fetch, port, hostname }, () => {
-  console.log(`Mock TMS listening on http://${hostname}:${port}`);
-  // Opening the board starts the watcher that passes events to the worker.
-  startBoard().catch((error) =>
-    console.error("Vercel Board is not reachable:", error?.message ?? error),
-  );
-});
+export default app;
 
-const retries = setInterval(() => {
-  if (workerConfigured)
-    void retryDeferred().catch((error) => console.error("Deferred event retry failed", error));
-}, 1000);
+if (!serverless) {
+  const server = serve({ fetch: app.fetch, port, hostname }, () => {
+    console.log(`Mock TMS listening on http://${hostname}:${port}`);
+    // Opening the board starts the watcher that passes events to the worker.
+    startBoard().catch((error) =>
+      console.error("Vercel Board is not reachable:", error?.message ?? error),
+    );
+  });
 
-function shutdown() {
-  clearInterval(retries);
-  server.close();
-  if ("closeAllConnections" in server) server.closeAllConnections();
-  closeDb();
+  const retries = setInterval(async () => {
+    if (workerConfigured)
+      void retryDeferred().catch((error) => console.error("Deferred event retry failed", error));
+  }, 1000);
+
+  async function shutdown() {
+    clearInterval(retries);
+    server.close();
+    if ("closeAllConnections" in server) server.closeAllConnections();
+    await closeDb();
+  }
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
 }
-process.once("SIGTERM", shutdown);
-process.once("SIGINT", shutdown);

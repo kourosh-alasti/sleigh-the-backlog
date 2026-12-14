@@ -1,3 +1,4 @@
+import { serverless } from "@sleigh/workstreams/database";
 import { block, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { deliver } from "./bridge.ts";
@@ -10,7 +11,11 @@ export const channel = process.env.TMS_BOARD_CHANNEL ?? "tms-events";
 // set (for example one started with `vb serve`). Anything else keeps a board
 // inside this process, which the worker cannot see.
 export const boardMode =
-  process.env.TMS_BOARD === "hosted" || process.env.BOARD_URL ? "hosted" : "local";
+  (serverless && process.env.VERCEL_ENV !== "development") ||
+  process.env.TMS_BOARD === "hosted" ||
+  process.env.BOARD_URL
+    ? "hosted"
+    : "local";
 
 const watch = {
   // Reads every TMS event posted to the channel and passes it to the worker,
@@ -29,7 +34,10 @@ const watch = {
   },
 };
 
-export const team = boardMode === "hosted" ? board({ watch }) : board({ backend: local(), watch });
+export const team =
+  boardMode === "hosted"
+    ? board({ watch: serverless ? {} : watch })
+    : board({ backend: local({ memory: serverless }), watch: serverless ? {} : watch });
 
 let ready: Promise<unknown> | undefined;
 // Registers the event schema. This is also the board's first use, which is

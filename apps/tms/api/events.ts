@@ -1,0 +1,27 @@
+import { QueueClient } from "@vercel/queue";
+import { deliver } from "../src/bridge.ts";
+import { get, run, transaction, type EventRow } from "../src/db.ts";
+import { postEvent, team } from "../src/board.ts";
+import type { TmsEvent } from "../src/events.ts";
+
+const queue = new QueueClient();
+export default queue.handleNodeCallback<{ id: string }>(
+  async ({ id }) => {
+    const row = await transaction(() => get<EventRow>("SELECT * FROM events WHERE id=?", id));
+    if (!row) return;
+    const event: TmsEvent = {
+      id,
+      type: row.type as TmsEvent["type"],
+      shipmentId: row.shipment_id,
+      occurredAt: new Date(row.at).toISOString(),
+      source: row.source,
+      data: JSON.parse(row.data),
+    };
+    const boardId = await postEvent(event);
+    await run("UPDATE events SET board_status='posted', board_detail=? WHERE id=?", boardId, id);
+    const result = await deliver(event);
+    if (result.status === "deferred") throw new Error(result.detail);
+    await team.as("tms").reply(boardId, `Worker ${result.status}: ${result.detail}`);
+  },
+  { retry: () => ({ afterSeconds: 5 }) },
+);

@@ -78,8 +78,8 @@ test("SDK Droids resume across SQLite restart, ask on Board and recommend a work
   const dir = mkdtempSync(join(tmpdir(), "sleigh-droids-"));
   const path = join(dir, "test.db");
   let worker = new Worker(path, team, 1);
-  t.after(() => {
-    worker.close();
+  t.after(async () => {
+    await worker.close();
     rmSync(dir, { recursive: true, force: true });
   });
   const id = "droid-test";
@@ -95,12 +95,12 @@ test("SDK Droids resume across SQLite restart, ask on Board and recommend a work
       });
     });
   }
-  worker.create(shipmentSchema.parse(example(id)));
+  await worker.create(shipmentSchema.parse(example(id)));
   const started = await until(
     (w) => !!w.execution?.some((e) => e.kind === "tool") || w.status !== "running",
   );
   assert.equal(started.status, "running");
-  worker.close();
+  await worker.close();
   worker = new Worker(path, team, 1);
   const settled = (w: Workstream) => w.status !== "running";
   const plan = await until(settled);
@@ -110,7 +110,7 @@ test("SDK Droids resume across SQLite restart, ask on Board and recommend a work
     plan.execution?.every((e) => e.status === "completed" && (e.kind === "tool" || e.boardId)),
   );
   assert.ok(received.some((text) => text.includes('"answer":"Checked finance"')));
-  worker.send(id, plan.version, {
+  await worker.send(id, plan.version, {
     type: "disruption",
     driverDelay: true,
     reason: "Delay",
@@ -127,7 +127,7 @@ test("SDK Droids resume across SQLite restart, ask on Board and recommend a work
   assert.ok(
     received.some((text) => text.includes('"specialist":"driver","result":{"id":"replace_1"')),
   );
-  worker.send(id, pending.version, {
+  await worker.send(id, pending.version, {
     type: "decision",
     by: "ops",
     approved: true,
