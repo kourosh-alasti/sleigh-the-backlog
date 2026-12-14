@@ -204,6 +204,36 @@ test(
       4,
       "concurrent creation allocates distinct shipment IDs",
     );
+    await t.test("failed TMS queue publication rolls back shipment creation", async () => {
+      const { createAndNotify } = await import("../../tms/src/simulate.ts");
+      const counts = async () => ({
+        shipments: (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM shipments"))!.n,
+        history: (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM history"))!.n,
+        events: (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM events"))!.n,
+      });
+      const before = await counts();
+      const unavailable = (async () => {
+        throw new Error("Queue unavailable");
+      }) as typeof send;
+      await assert.rejects(
+        () => createAndNotify(db.demoShipment(), "test", true, unavailable),
+        /Queue unavailable/,
+      );
+      assert.deepEqual(await counts(), before);
+      let published = 0;
+      const available = (async () => {
+        published++;
+        return { messageId: randomUUID() };
+      }) as typeof send;
+      const created = await createAndNotify(db.demoShipment(), "test", true, available);
+      assert.ok(await db.shipment(created));
+      assert.equal(published, 1);
+      assert.equal((await counts()).shipments, before.shipments + 1);
+      assert.equal((await counts()).events, before.events + 1);
+      const quiet = await createAndNotify(db.demoShipment(), "test", false, unavailable);
+      assert.ok(await db.shipment(quiet));
+      assert.equal((await counts()).events, before.events + 1);
+    });
     const { gateway } = await import("../../tms/src/gateway.ts");
     const gatewayApp = gateway(process.env.TMS_TOKEN!);
     const update = {
@@ -250,7 +280,8 @@ test(
       assert.equal(response.status, 200, path);
       const html = await response.text();
       assert.match(html, /href="\/tms\/shipments"/);
-      assert.doesNotMatch(html, /(?:href|action|src)="\/(?!tms\/)/);
+      assert.match(html, /href="\/tms"/);
+      assert.doesNotMatch(html, /(?:href|action|src)="\/(?!tms(?:\/|"))/);
     }
   },
 );

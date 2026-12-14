@@ -8,7 +8,7 @@ import { api } from "../src/api.ts";
 import { shipmentBoard, Collaboration } from "../src/collaboration.ts";
 import { example } from "../src/example.ts";
 import { Worker } from "../src/worker.ts";
-import { httpTms } from "../src/tms.ts";
+import { httpTms, tmsGatewayUrl } from "../src/tms.ts";
 
 async function settled(worker: Worker, id: string, timeout = 3000): Promise<Workstream> {
   const w = (await worker.get(id))!;
@@ -1164,4 +1164,21 @@ test("concurrent SQLite commands cannot overwrite an acknowledged event", async 
   const completed = await settled(worker, id);
   assert.deepEqual(completed.acceptedEventIds, [events[accepted].sourceEventId]);
   assert.equal(completed.delayMinutes, events[accepted].delayMinutes);
+});
+
+test("bound TMS URLs add hosted routes while standalone gateway paths stay intact", () => {
+  for (const url of [
+    "https://tms.example/",
+    "https://tms.example/bridge",
+    "https://tms.example/api/",
+  ])
+    assert.equal(tmsGatewayUrl(url), url);
+  assert.equal(
+    tmsGatewayUrl("https://internal.example/", true),
+    "https://internal.example/tms/api/",
+  );
+  assert.equal(
+    tmsGatewayUrl("https://internal.example/service/", true),
+    "https://internal.example/service/tms/api/",
+  );
 });

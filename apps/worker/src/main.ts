@@ -2,7 +2,7 @@ import { serverless } from "@sleigh/workstreams/database";
 import { serve } from "@hono/node-server";
 import { api } from "./api.ts";
 import { Collaboration, factoryClient, shipmentBoard } from "./collaboration.ts";
-import { httpTms } from "./tms.ts";
+import { httpTms, tmsGatewayUrl } from "./tms.ts";
 import { Worker } from "./worker.ts";
 
 const env = process.env;
@@ -16,12 +16,11 @@ if ((hostname !== "127.0.0.1" || computerId || hosted || env.TMS_URL) && !token)
 if (computerId && !env.FACTORY_API_KEY)
   throw new Error("Set FACTORY_API_KEY for Factory workstreams");
 if (env.TMS_URL && !env.TMS_TOKEN) throw new Error("Set TMS_TOKEN for the TMS bridge");
-// TMS_URL is a service base URL; its gateway lives at /api. Legacy TMS_URL
-// values ending in /api remain supported for standalone development.
-const tmsUrl = env.TMS_URL && new URL(env.TMS_URL);
-if (tmsUrl && !tmsUrl.pathname.replace(/\/$/, "").endsWith("/api"))
-  tmsUrl.pathname = tmsUrl.pathname.replace(/\/$/, "") + (serverless ? "/tms/api/" : "/api/");
-const tms = tmsUrl ? httpTms(tmsUrl.href, env.TMS_TOKEN!) : undefined;
+// Only bound URLs need the hosted route prefix. Standalone URLs already
+// identify their gateway and can use any path.
+const tms = env.TMS_URL
+  ? httpTms(tmsGatewayUrl(env.TMS_URL, serverless), env.TMS_TOKEN!)
+  : undefined;
 const team = new Collaboration(
   shipmentBoard(
     serverless &&

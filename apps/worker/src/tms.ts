@@ -9,6 +9,13 @@ export interface Tms {
   ): Promise<void | "insufficient_stock" | "expired" | { appliedAt: number }>;
 }
 
+export function tmsGatewayUrl(origin: string, bound = false) {
+  const url = new URL(origin);
+  if (bound && !url.pathname.replace(/\/$/, "").endsWith("/api"))
+    url.pathname = url.pathname.replace(/\/$/, "") + "/tms/api/";
+  return url.href;
+}
+
 async function dispatchReceipt(response: Response) {
   if (response.status === 410) return "expired" as const;
   if (!response.ok) throw new Error("Dispatch outcome unknown");

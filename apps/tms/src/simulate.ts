@@ -1,7 +1,7 @@
 import { serverless } from "@sleigh/workstreams/database";
 import { send } from "@vercel/queue";
 import { randomUUID } from "node:crypto";
-import { addHistory, run, shipment, transaction } from "./db.ts";
+import { addHistory, createShipment, run, shipment, transaction } from "./db.ts";
 import { postEvent } from "./board.ts";
 import { applyToTms, describeEvent } from "./events.ts";
 import type { EventType, TmsEvent } from "./events.ts";
@@ -13,6 +13,7 @@ export async function fire(
   type: EventType,
   input: Record<string, unknown>,
   source: string,
+  publish: typeof send = send,
 ) {
   const event = await transaction(async () => {
     const s = await shipment(shipmentId);
@@ -35,7 +36,7 @@ export async function fire(
       JSON.stringify(event.data),
     );
     await addHistory(shipmentId, source, "Event emitted: " + describeEvent(event));
-    if (serverless) await send("tms-events", { id: event.id }, { retentionSeconds: 604800 });
+    if (serverless) await publish("tms-events", { id: event.id }, { retentionSeconds: 604800 });
     return event;
   });
   if (serverless) return event;
@@ -57,4 +58,20 @@ export async function fire(
     );
   }
   return event;
+}
+
+export async function createAndNotify(
+  input: Parameters<typeof createShipment>[0],
+  source: string,
+  notify = true,
+  publish: typeof send = send,
+) {
+  const create = async () => {
+    const id = await createShipment(input, source);
+    if (notify) await fire(id, "shipment.created", {}, source, publish);
+    return id;
+  };
+  // Hosted creation and queue publication commit together. Standalone Board
+  // delivery stays outside the shipment's database transaction.
+  return serverless ? transaction(create) : create();
 }

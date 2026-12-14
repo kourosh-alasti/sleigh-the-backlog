@@ -11,7 +11,6 @@ import { boardMode, channel, startBoard, team } from "./board.ts";
 import { retryDeferred, workerConfigured } from "./bridge.ts";
 import {
   closeDb,
-  createShipment,
   currentRevision,
   defaultWindows,
   demoShipment,
@@ -21,7 +20,7 @@ import {
 } from "./db.ts";
 import { isEventType } from "./events.ts";
 import { gateway } from "./gateway.ts";
-import { fire } from "./simulate.ts";
+import { createAndNotify, fire } from "./simulate.ts";
 import * as views from "./views.ts";
 
 const port = Number(process.env.TMS_PORT ?? 3200);
@@ -151,14 +150,14 @@ app.post("/shipments", async (c) => {
           ? "Choose a trailer type."
           : undefined;
   if (problem) return c.html(await views.newShipmentPage(status(), draft, problem), 400);
-  const id = await createShipment(
+  const id = await createAndNotify(
     {
       ...draft,
       ...Object.fromEntries(Object.entries(windows).map(([key, d]) => [key, d.toISOString()])),
     } as typeof draft,
     "dispatcher",
+    Boolean(form.notify),
   );
-  if (form.notify) await fire(id, "shipment.created", {}, "dispatcher");
   return c.redirect(tmsPath("/shipments/" + id), 303);
 });
 
@@ -185,8 +184,7 @@ app.post("/simulator/fire", async (c) => {
 });
 
 app.post("/simulator/demo", async (c) => {
-  const id = await createShipment(demoShipment(), "dispatcher");
-  await fire(id, "shipment.created", {}, "dispatcher");
+  const id = await createAndNotify(demoShipment(), "dispatcher");
   return c.redirect(tmsPath("/shipments/" + id), 303);
 });
 
