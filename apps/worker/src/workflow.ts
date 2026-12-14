@@ -1,6 +1,18 @@
 import { randomUUID } from "node:crypto";
 import type { Action, Exception, Phase, PhaseId, Shipment, Workstream } from "@sleigh/workstreams";
 import { Collaboration, reviewPrompt, type Operation } from "./collaboration.ts";
+import {
+  followUp,
+  receive,
+  sendConfirmed,
+  sendDelivered,
+  sendDispatched,
+  sendEta,
+  sendOffer,
+  sendReleased,
+  settle,
+  type Waiting,
+} from "./communication.ts";
 import { applyDisruption, assess, notify, resolutions } from "./exceptions.ts";
 import {
   intake,
@@ -36,6 +48,8 @@ export interface Run extends Operation {
   preferred?: string;
   step: Step;
   event?: Action;
+  // The request whose reminder is due. Set by the worker's timer, never by an API caller.
+  followUp?: string;
   resume?: { status: Workstream["status"]; phaseStatus: Phase["status"] };
   authorization?: string;
   launchAttempted?: boolean;
@@ -63,6 +77,28 @@ export function createRun(shipment: Shipment, remote: boolean): Run {
 }
 
 export class Conflict extends Error {}
+
+// A new delay or expense cannot be recorded while the shipment is on hold or
+// while one of these steps is in progress.
+function canDisrupt(run: Run, status: Workstream["status"]) {
+  return (
+    status !== "needs_input" &&
+    !["launch", "close", "expired", "notify_timing_hold", "authorize"].includes(run.step)
+  );
+}
+
+// Starts the transition that sends a due reminder. Returns false when the
+// shipment is busy with something else, so the caller can try again later.
+export function acceptFollowUp(run: Run, requestId: string) {
+  const { w } = run;
+  if (run.inquiry || run.event || run.followUp || run.pendingTms) return false;
+  if (!["awaiting_response", "in_transit", "needs_input"].includes(w.status)) return false;
+  run.resume = { status: w.status, phaseStatus: w.phases[active(w) - 1].status };
+  run.followUp = requestId;
+  w.status = "running";
+  return true;
+}
+
 function transitHold(w: Workstream) {
   return w.exceptions.findLast((item) => item.phase === 6 && item.status === "needs_input");
 }
@@ -83,7 +119,7 @@ export function accept(run: Run, event: Action) {
   const deliveryDuringHold =
     event.type === "deliver" && run.inquiry?.kind === "exception" && transitHold(w);
   if (run.inquiry && !deliveryDuringHold) throw new Conflict("Factory investigation pending");
-  if (w.status === "closed" || w.status === "failed" || run.event || run.pendingTms)
+  if (w.status === "closed" || w.status === "failed" || run.event || run.followUp || run.pendingTms)
     throw new Conflict("Workstream unavailable");
   if (w.status === "awaiting_approval") {
     if (event.type !== "decision" || w.exceptions.at(-1)?.id !== event.exceptionId)
@@ -119,16 +155,13 @@ export function accept(run: Run, event: Action) {
         )
     )
       throw new Conflict("Expected a verified time inside the original dispatch window");
+  } else if (event.type === "message") {
+    // A driver's message only counts while that driver holds the offer or the load.
+    const driver = w.offer ?? w.assignment;
+    if (event.from === "driver" && (!driver || (event.contactId ?? driver.id) !== driver.id))
+      throw new Conflict("Message sender does not match the current driver");
   } else if (event.type === "disruption") {
-    if (
-      w.status === "needs_input" ||
-      run.step === "launch" ||
-      run.step === "close" ||
-      run.step === "expired" ||
-      run.step === "notify_timing_hold" ||
-      run.step === "authorize"
-    )
-      throw new Conflict("Resolve the active step first");
+    if (!canDisrupt(run, w.status)) throw new Conflict("Resolve the active step first");
   } else if (event.type === "driver") {
     if (
       w.status !== "awaiting_response" ||
@@ -248,6 +281,7 @@ async function offer(run: Run, team: Collaboration, replacement?: string) {
       );
     })(),
   ]);
+  await sendOffer(run, team);
   w.status = w.phases[3].status = "awaiting_response";
   run.step = "idle";
 }
@@ -258,6 +292,8 @@ async function respond(run: Run, team: Collaboration, event: Extract<Action, { t
   delete w.offer;
   enter(w, 4);
   if (!event.accepted) {
+    // A decline that arrived as a TMS event also ends the message request.
+    settle(w, "answered", { party: "driver", purpose: "offer" });
     w.declined.push(d.id);
     record(w, 4, 7, d.id + " declined, checking alternatives", "waiting");
     await team.publish(run, 4, "driver", d.id + " declined");
@@ -293,6 +329,7 @@ async function respond(run: Run, team: Collaboration, event: Extract<Action, { t
     "driver",
     d.id + " accepted. Pickup and delivery instructions issued.",
   );
+  await sendConfirmed(run, team);
   finish(w, 4, "assignment");
   enter(w, 5);
   if (w.factory) await requestReview(run, team);
@@ -345,6 +382,7 @@ async function dispatch(run: Run, team: Collaboration) {
   w.dispatch = { id: randomUUID(), at, authorizedBy, dutyEndsAt, validUntil };
   await team.publish(run, 5, "coordinator", "Dispatch authorized");
   await team.update(w, 5, "Dispatch authorized. Monitor for reported exceptions.");
+  await sendDispatched(run, team);
   w.activity.push({
     phase: 5,
     agent: "coordinator",
@@ -421,6 +459,7 @@ async function close(run: Run, team: Collaboration) {
     7,
     `Shipment closed. Summarize the workstream. Profit: ${d.profitCents} cents, discrepancies: ${d.discrepancies.length}.`,
   );
+  await sendDelivered(run, team);
   finish(w, 7, "delivery");
   w.status = "closed";
 }
@@ -451,6 +490,7 @@ async function resolve(run: Run, team: Collaboration, item: Exception) {
         "monitor",
         `Revised ETA: ${w.plan?.eta ?? "pending plan"}. Total extra expense: ${w.expenseCents} cents`,
       );
+      if (item.delayMinutes) await sendEta(run, team, item.phase);
       if (w.factory && w.assignment && !w.dispatch) await requestReview(run, team);
     }
   } else if (proposal.type === "revise") {
@@ -477,6 +517,8 @@ async function resolve(run: Run, team: Collaboration, item: Exception) {
       // Revised TMS appointments cover the remaining leg from the new pickup.
       w.delayMinutes = 0;
     }
+    const released = w.assignment ?? w.offer;
+    if (released) await sendReleased(run, team, item.phase, released);
     w.manifest = proposal.manifest;
     w.phases = timeline();
     w.declined = [];
@@ -492,9 +534,26 @@ async function resolve(run: Run, team: Collaboration, item: Exception) {
   }
 }
 
-async function handle(run: Run, team: Collaboration, event: Action) {
+// Puts the shipment back into the wait it was in before a message or a
+// reminder that did not change anything.
+function resumeWait(run: Run) {
+  run.w.status = run.resume!.status;
+}
+
+async function handle(run: Run, team: Collaboration, event: Action): Promise<void> {
   const { w } = run;
   switch (event.type) {
+    case "message": {
+      const waiting: Waiting = {
+        status: run.resume!.status,
+        canDisrupt: canDisrupt(run, run.resume!.status),
+      };
+      // The interpreted message becomes the same driver or disruption event
+      // the TMS would have sent, so every existing check still applies.
+      const next = await receive(run, team, event, waiting);
+      if (next) return handle(run, team, next);
+      return resumeWait(run);
+    }
     case "driver":
       return respond(run, team, event);
     case "reconcile_dispatch": {
@@ -552,6 +611,7 @@ async function handle(run: Run, team: Collaboration, event: Action) {
           item.status = "resolved";
           item.resolvedAt = Date.now();
           await notify(run, team, item);
+          await sendReleased(run, team, item.phase, (w.assignment ?? w.offer)!);
           w.declined.push((w.assignment ?? w.offer)!.id);
           delete w.assignment;
           delete w.offer;
@@ -586,6 +646,17 @@ export async function advance(run: Run, team: Collaboration) {
     await collectInvestigation(run, team);
     if (planning && !run.inquiry) finishPlanning(run);
     return;
+  }
+  if (run.followUp) {
+    const requestId = run.followUp;
+    delete run.followUp;
+    const waiting: Waiting = {
+      status: run.resume!.status,
+      canDisrupt: canDisrupt(run, run.resume!.status),
+    };
+    const next = await followUp(run, team, requestId, waiting);
+    if (next) return handle(run, team, next);
+    return resumeWait(run);
   }
   if (run.event) {
     await handle(run, team, run.event);

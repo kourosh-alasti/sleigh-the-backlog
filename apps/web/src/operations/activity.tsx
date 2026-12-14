@@ -25,6 +25,7 @@ import {
   words,
 } from "./shared.tsx";
 import { activityFeed, category, inquiries, type Step } from "./execution.ts";
+import { Messages } from "./messages.tsx";
 
 function finding(raw: string) {
   try {
@@ -238,9 +239,11 @@ export function Activity({ w, online }: { w: Workstream; online: boolean }) {
           Tools: "Tools",
           Factory: "Factory",
           Exceptions: "Exceptions",
+          Messages: "Messages",
         }}
       >
         {(key) => {
+          if (key === "Messages") return <Messages w={w} />;
           const feed = activityFeed(events, w.execution, key, phase);
           const traces = key === "Factory" ? inquiries(w.execution, phase) : [];
           if (!feed.length && !traces.length)

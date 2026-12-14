@@ -30,16 +30,17 @@ if (snapshot.status === "awaiting_response" && snapshot.offer) {
 const response = await client.live(shipmentId, request.signal);
 ```
 
-| Endpoint                     | Client                   | Result                                      |
-| ---------------------------- | ------------------------ | ------------------------------------------- |
-| GET /health                  | —                        | Public liveness check                       |
-| POST /workstreams            | create(input)            | Start from a supplied snapshot              |
-| POST /imports/:id            | importShipment(id)       | Retrieve from the configured TMS bridge     |
-| GET /workstreams             | list()                   | Summaries, newest change first              |
-| GET /live                    | liveList(signal)         | SSE `workstreams` carrying the current list |
-| GET /workstreams/:id         | get(id)                  | Full workstream                             |
-| GET /workstreams/:id/live    | live(id, signal)         | SSE `workstream` carrying the full snapshot |
-| POST /workstreams/:id/events | send(id, version, event) | Queue a validated event                     |
+| Endpoint                     | Client                   | Result                                       |
+| ---------------------------- | ------------------------ | -------------------------------------------- |
+| GET /health                  | —                        | Public liveness check                        |
+| POST /workstreams            | create(input)            | Start from a supplied snapshot               |
+| POST /imports/:id            | importShipment(id)       | Retrieve from the configured TMS bridge      |
+| GET /workstreams             | list()                   | Summaries, newest change first               |
+| GET /live                    | liveList(signal)         | SSE `workstreams` carrying the current list  |
+| GET /workstreams/:id         | get(id)                  | Full workstream                              |
+| GET /workstreams/:id/live    | live(id, signal)         | SSE `workstream` carrying the full snapshot  |
+| POST /workstreams/:id/events | send(id, version, event) | Queue a validated event                      |
+| POST /messages               | message(input)           | Deliver a text to the sender's open shipment |
 
 Use JSON for POST requests. Accepted work returns HTTP 202 and the saved snapshot. Send `{version, event}` with the **latest** version. A duplicate shipment ID, stale version, busy worker or invalid transition returns 409. Refresh before retrying. Invalid payloads return 400. Both streams send the latest state immediately on connect and coalesce changes for slow readers. Close the browser EventSource when the shipment closes.
 
@@ -70,11 +71,42 @@ The optional expedited quote gives the residual delay and total incremental cost
 
 Open **Review exception** in the workstream to compare cost change, ETA, margin and policy flags. Approve the recommendation, select another option or reject. A replacement avoids the reported driver-specific delay and expense. The worker initially compares up to eight other eligible drivers, accounts for changes in pay and fuel, and requests fresh acceptance. In transit, reassignment requires a revised remaining-leg manifest. Routine disruptions within policy still apply automatically.
 
+## Messages with drivers, warehouses and customers
+
+The worker writes to the driver, the warehouse and the customer, and reads their free-text replies. Each shipment keeps the conversation in `snapshot.messages` and the questions still waiting for an answer in `snapshot.requests`.
+
+| When                                           | To              | Message                                      | Waits for a reply |
+| ---------------------------------------------- | --------------- | -------------------------------------------- | ----------------- |
+| A driver is offered the load                   | driver          | pay, pickup and destination                  | yes               |
+| The driver accepts                             | driver          | pickup and delivery instructions             | no                |
+| The driver accepts                             | warehouse       | confirm the dock is ready at the pickup time | yes               |
+| The driver accepts, and again at dispatch      | customer        | scheduled or dispatched, with the ETA        | no                |
+| An approved or automatic delay changes the ETA | customer        | revised ETA                                  | no                |
+| The driver is replaced or the plan is revised  | previous driver | the offer or assignment is released          | no                |
+| Delivery closes                                | customer        | delivered, with the proof reference          | no                |
+
+All outbound text comes from fixed templates filled from the shipment. A model never writes to an external party.
+
+An incoming text arrives as a `message` event, or through `POST /messages` when the caller does not know the shipment. The worker stores it and classifies it into one intent from a fixed list: `accept`, `decline`, `counter`, `delay`, `confirm`, `question`, `other` or `unclear`, with optional `delayMinutes`, `payCents` and `reason`. It then runs the same handler as the matching structured event:
+
+- A driver’s accept, decline or counter-offer on an open offer becomes a `driver` event. A counter-offer still goes through the margin check.
+- A driver’s delay becomes a `disruption` with `driverDelay: true`, so a text such as “I’m stuck at my previous delivery, probably another two hours” raises a 120-minute delay, the same approval and Factory investigation as the simulator’s **driver.delayed** event, and a revised ETA for the customer once it is applied.
+- A warehouse confirmation closes the pickup request. A warehouse delay becomes a `disruption`.
+- A customer question gets a status reply with the current ETA.
+- An unclear reply, or one below 0.6 confidence, gets one clarifying question. A second unclear reply marks the request `escalated` and the message `needsAttention` for the dispatcher. So does anything the sender is not allowed to change by text, such as a new delivery window.
+
+The classification can only select an intent. It cannot approve an exception, dispatch a load or choose a resolution. Treat message text as untrusted input.
+
+Unanswered requests are chased. After `policy.followUpMinutes` (default 15) the worker sends a reminder, up to `policy.maxFollowUps` times (default 2). An offer that is still unanswered after the last reminder counts as a decline and goes to the next eligible driver. Any other unanswered request is marked `escalated`. Reminder times are saved with the shipment, so they survive a restart.
+
+`POST /messages` takes `{from, text, contactId?, shipmentId?, sourceEventId?}`. `from` is `driver`, `warehouse` or `customer`. For a driver, `contactId` is the driver ID. Without `shipmentId` the worker picks the open shipment whose offered or assigned driver (or customer name) matches, preferring one with an open request. It returns 404 when none matches. A driver message from anyone other than the current offered or assigned driver returns 409.
+
 ## Events and decisions
 
 [Input schemas](../../packages/workstreams/src/input.ts) define the complete contract. Money is integer US cents. Supply the customer, verified stop data, freight, route mileage, cost inputs, and driver availability from the TMS. The worker uses the supplied mileage and speed to compute travel time. Address verification, road distances, availability, remaining duty minutes and toll estimates come from upstream. Snapshot mode simulates reservations and driver messaging within each shipment. It does not coordinate shared fleet or stock across shipments.
 
 - `revise` supplies a full replacement manifest to fix a hold or replan while waiting for a driver or in transit. An in-transit revision describes the remaining trip from its new pickup. Supply revised base financials including any sunk cost. Prior disruption expenses carry over. Releasing an assignment or changing the rate requires approval by default.
+- `message` supplies `from` (`driver`, `warehouse` or `customer`), `text` and, for a driver, `contactId`. It is accepted while waiting for a driver, in transit or on hold. See the section above.
 - `driver` names the offered `driverId` and the original `offerId` from `snapshot.offer` with `accepted` and optional negotiated `payCents`. Declines trigger another eligibility search and repricing. Exhaustion requests new data.
 - `decision` names the pending `exceptionId` with `approved`, `by` and optional `note`. When approving, pass the selected `resolutionId` from the exception’s `resolutions`. It is required when multiple choices exist or the only choice changes the original proposal. Omit it on rejection. Approval cannot bypass missing stock, documents, capacity, hours or infeasible appointments. Dispatch rechecks these after a wait.
 - `disruption` supplies `reason`, `delayMinutes` and `expenseCents`. The default per-event limits are 30 minutes and $100. The worker also checks the delivery window and 20% minimum margin. If an in-transit delay exceeds the driver’s duty budget through unloading, submit a revised plan. Approval alone cannot release this hold. If delivery has already occurred, valid proof closes the active dispatch and supersedes the forecast without adding its delay or expense. Pending proposals leave the current plan unchanged. Set per-shipment overrides in `policy`.
@@ -85,7 +117,8 @@ Open **Review exception** in the workstream to compare cost change, ETA, margin 
 
 - **Vercel Board** uses the SDK's local backend by default. Set `WORKER_BOARD=hosted` with Board credentials and team access to post to a hosted board. Each shipment gets a separate channel. The five planning profiles post concurrently. The coordinator reads their reports before financial analysis and driver coordination begin.
 - **Factory** is enabled by `FACTORY_COMPUTER_ID` and `FACTORY_API_KEY`. Use a dedicated computer with Workstreams enabled. The worker creates one coordinator workstream per shipment and up to fourteen specialist sessions per investigation, including follow-up questions. Allow session creation and messaging on the configured computer. It polls for the matching review every five seconds. A HOLD or failure to observe a matching verdict within five minutes requires human review. A pre-dispatch disruption after driver confirmation requests a new review. A later PASS preserves any outstanding human decision required by a HOLD or timeout. The worker enforces the deterministic checks even on PASS. With Factory disabled, the same checks run locally without remote agents. Hosted integrations send shipment data outside the process and may incur costs.
-- **TMS** imports use `TMS_URL` and `TMS_TOKEN`. Implement a bearer-authenticated gateway with `GET shipments/:id` returning a ShipmentInput and `POST shipments/:id/events` accepting [the update payload](src/tms.ts). Both paths are relative to the configured base URL. Apply reservations, offers, instructions, dispatch and closeout from the changes in state. Deduplicate by `Idempotency-Key` and acknowledge with 2xx. The worker persists pending writes for retry. Validate new reservations against available inventory in the same transaction that claims the units. Exclude that shipment’s existing reservation. Return HTTP 409 with `{"code":"insufficient_stock"}` on a stock conflict. The worker reloads available quantities and repeats planning before offering a driver. Return driver replies and delivery through the worker events endpoint. Use the original Board event ID as `sourceEventId` on driver, disruption, revision and delivery commands. The worker persists accepted IDs per shipment and returns the current snapshot on replay. Direct snapshot submissions never write to the TMS.
+- **Vercel AI Gateway** classifies incoming messages when `AI_GATEWAY_API_KEY` is set. `COMMS_MODEL` selects the model (default `anthropic/claude-haiku-5.5`). Each incoming text is one short structured-output call with a 15-second limit. The prompt holds the message text, who sent it, what was asked and the offered pay or current ETA. It holds no names or phone numbers. Without the key, or when the call fails or returns something outside the schema, a built-in keyword parser classifies the text. Each stored message records which one was used in `interpretedBy`.
+- **TMS** imports use `TMS_URL` and `TMS_TOKEN`. Implement a bearer-authenticated gateway with `GET shipments/:id` returning a ShipmentInput and `POST shipments/:id/events` accepting [the update payload](src/tms.ts). Both paths are relative to the configured base URL. Apply reservations, offers, instructions, dispatch and closeout from the changes in state. Each update also carries `messages`, the latest outbound texts (up to 50) with stable IDs. Store each ID once and deliver it to the driver, warehouse or customer. Deduplicate by `Idempotency-Key` and acknowledge with 2xx. The worker persists pending writes for retry. Validate new reservations against available inventory in the same transaction that claims the units. Exclude that shipment’s existing reservation. Return HTTP 409 with `{"code":"insufficient_stock"}` on a stock conflict. The worker reloads available quantities and repeats planning before offering a driver. Return driver replies and delivery through the worker events endpoint. Use the original Board event ID as `sourceEventId` on driver, disruption, revision and delivery commands. The worker persists accepted IDs per shipment and returns the current snapshot on replay. Direct snapshot submissions never write to the TMS.
 
 ### Ordering TMS writes
 

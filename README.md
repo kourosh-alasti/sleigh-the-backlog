@@ -4,10 +4,11 @@ The Turborepo app lives in `apps/web`. It uses Hono on Node.js and compiles with
 
 ## Operations platform
 
-For a local walkthrough with Node 24.18+ and pnpm, run `pnpm install --frozen-lockfile` then `pnpm demo`. Open [the demo](http://127.0.0.1:3000/operations). It binds to loopback and uses a separate in-memory worker and local Board. It doesn't load Neon or hosted integration credentials. Restart to reset the eight sample shipments. The intentional Board failure for SHP-10485 exercises retry.
+For a local walkthrough with Node 24.18+ and pnpm, run `pnpm install --frozen-lockfile` then `pnpm demo`. Open [the demo](http://127.0.0.1:3000/operations). It binds to loopback and uses a separate in-memory worker and local Board. It doesn't load Neon or hosted integration credentials. Restart to reset the nine sample shipments. The intentional Board failure for SHP-10485 exercises retry.
 
 - Open **SHP-10488** to inspect the seven phases and Board posts. Drag the separators or use the arrow keys with a separator focused. On narrow screens, switch panels with tabs.
 - Review the detour from the shipment or **Approvals**. Approving adds $125 and 65 minutes. Watch the updated estimate and exception history in another tab. SHP-10487 demonstrates a margin hold.
+- Open **SHP-10489** and the **Messages** tab. The driver’s text about being stuck for two hours was read as a 120-minute delay, which raised the exception waiting for approval. Approve it to see the customer’s revised ETA. SHP-10482 shows a 20-minute delay applied within policy.
 - Use **Cmd/Ctrl + K** to jump to a shipment or the inbox. The dashboard groups running, driver-pending and in-transit loads as active. Blocked includes approvals and holds requiring corrected source data.
 
 ### Connect the authenticated app

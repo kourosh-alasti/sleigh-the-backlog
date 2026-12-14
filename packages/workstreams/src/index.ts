@@ -2,6 +2,9 @@ export * from "./input.ts";
 import { shipmentSchema } from "./input.ts";
 import type {
   Action,
+  InboundMessage,
+  Interpretation,
+  Party,
   Investigation,
   Driver,
   Manifest,
@@ -117,7 +120,49 @@ export interface ExecutionEntry {
   boardId?: string;
   error?: string;
 }
+// One message exchanged with a driver, warehouse or customer.
+export interface Message {
+  id: string;
+  party: Party;
+  contactId?: string;
+  direction: "outbound" | "inbound";
+  purpose:
+    | "offer"
+    | "instructions"
+    | "pickup_confirmation"
+    | "status"
+    | "eta_update"
+    | "released"
+    | "delivered"
+    | "reminder"
+    | "clarification"
+    | "acknowledgement"
+    | "reply";
+  text: string;
+  at: number;
+  // The request this message asks, reminds about or answers.
+  requestId?: string;
+  // Inbound only: what the worker understood, and which interpreter produced it.
+  interpretation?: Interpretation;
+  interpretedBy?: "model" | "rules";
+  // Inbound only: the worker could not act on it and a dispatcher should read it.
+  needsAttention?: boolean;
+}
+// An outbound message that expects a reply. The worker sends reminders until
+// it is answered or the reminders run out.
+export interface ContactRequest {
+  id: string;
+  party: Party;
+  contactId?: string;
+  purpose: "offer" | "pickup_confirmation";
+  askedAt: number;
+  followUps: number;
+  nextFollowUpAt?: number;
+  status: "open" | "answered" | "expired" | "escalated" | "cancelled";
+}
 export interface Workstream extends Shipment {
+  messages?: Message[];
+  requests?: ContactRequest[];
   execution?: ExecutionEntry[];
   acceptedEventIds?: string[];
   source: "snapshot" | "tms";
@@ -232,6 +277,9 @@ export function workerClient(origin: string, token?: string) {
     get: (id: string) => json<Workstream>(url(id)),
     create: (input: ShipmentInput) => json<Workstream>("/workstreams", input),
     importShipment: (id: string) => json<Workstream>("/imports/" + segment(id), {}),
+    // Delivers a participant's message. The worker picks the workstream when
+    // no shipmentId is given.
+    message: (input: InboundMessage) => json<Workstream>("/messages", input),
     send: (id: string, version: number, event: ShipmentEvent) =>
       json<Workstream>(url(id) + "/events", { version, event }),
     liveList: (signal?: AbortSignal) => request("/live", undefined, signal),

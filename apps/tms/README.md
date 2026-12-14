@@ -37,24 +37,37 @@ Open `http://127.0.0.1:3200/simulator` and press **Create demo shipment**. Data 
 }
 ```
 
-| Event                                | TMS change       | Worker command                 |
-| ------------------------------------ | ---------------- | ------------------------------ |
-| `shipment.created`                   | —                | import the shipment            |
-| `driver.accepted`, `driver.declined` | —                | `driver` for the current offer |
-| `driver.delayed`                     | driver status    | `disruption`                   |
-| `inventory.shortage`                 | stock on hand    | `revise` with a fresh manifest |
-| `pallet.updated`                     | units per pallet | `revise`                       |
-| `destination.changed`                | destination      | `revise`                       |
-| `shipment.delivered`                 | —                | `deliver`                      |
+| Event                                | TMS change          | Worker command                 |
+| ------------------------------------ | ------------------- | ------------------------------ |
+| `shipment.created`                   | —                   | import the shipment            |
+| `driver.accepted`, `driver.declined` | —                   | `driver` for the current offer |
+| `driver.delayed`                     | driver status       | `disruption`                   |
+| `inventory.shortage`                 | stock on hand       | `revise` with a fresh manifest |
+| `pallet.updated`                     | units per pallet    | `revise`                       |
+| `destination.changed`                | destination         | `revise`                       |
+| `shipment.delivered`                 | —                   | `deliver`                      |
+| `message.received`                   | stored in the inbox | `message`                      |
 
 Driver replies require the displayed offer’s `driverId` and `offerId`. Delivery reports require the current trip’s `dispatchId`. The simulator fills in these IDs. Queued replies and proof are rejected if the offer or trip changes. Delays capture the driver and the current dispatch ID or offer ID when available. A published delay waits for the worker to acknowledge the replacement. Retries recheck the original identity, including when a new offer goes to the same driver. An expedited quote requires both `expediteDollars` and `expediteMinutes` as nonnegative whole numbers. Omit either to send a delay without a quote.
 
 The bridge saves events blocked by Factory polling as `deferred` and retries them against fresh worker state, including after a restart. Check the event log for the final outcome.
 
+## Messages
+
+Open `http://127.0.0.1:3200/messages` for the simulated phones and inboxes. Pick a shipment to see one conversation each for the driver, the warehouse and the customer. The worker’s texts arrive through the gateway. Type a reply or use a quick reply, and the worker reads it and acts on it without any simulator event button. The same conversations appear on the shipment page.
+
+A reply is a `message.received` event with `data: {party, text}`. It is posted to Board in a separate `tms-message@1` data block, because the event types of `tms-event@1` cannot be extended on an existing board. The watcher reads both. A driver reply is tied to the driver currently offered or assigned, and is refused before any driver has been offered the load. A reply that arrives while the worker is busy or waiting for an approval is saved as `deferred` and retried.
+
+**Reminder interval** on the page sets how long the worker waits before chasing an unanswered request on shipments created afterwards. Set it to 1 minute to watch two reminders and then the offer moving to the next driver.
+
 Scripts can emit an event without the page:
 
 ```bash
 curl -X POST http://127.0.0.1:3200/simulate -H "Authorization: Bearer local-tms-token" -H "Content-Type: application/json" -d '{"shipmentId":"SHP-10482","type":"driver.delayed","data":{"delayMinutes":120}}'
+```
+
+```bash
+curl -X POST http://127.0.0.1:3200/simulate -H "Authorization: Bearer local-tms-token" -H "Content-Type: application/json" -d '{"shipmentId":"SHP-10482","type":"message.received","data":{"party":"driver","text":"Stuck at my previous delivery, probably another two hours."}}'
 ```
 
 ## Which board
@@ -63,7 +76,7 @@ By default the TMS keeps a board inside its own process (`apps/tms/.board`), whi
 
 ## Gateway for the worker
 
-Bearer-authenticated with `TMS_TOKEN`, at the base URL `http://127.0.0.1:3200/api`. It implements the contract in the [worker guide](../worker/README.md): `GET shipments/:id` returns a `ShipmentInput`, `POST shipments/:id/events` applies an update once per `Idempotency-Key` and returns dispatch receipts, and `GET shipments/:id/events/:key` returns a stored receipt.
+Bearer-authenticated with `TMS_TOKEN`, at the base URL `http://127.0.0.1:3200/api`. It implements the contract in the [worker guide](../worker/README.md): `GET shipments/:id` returns a `ShipmentInput`, `POST shipments/:id/events` applies an update once per `Idempotency-Key`, stores each outbound message once and returns dispatch receipts, and `GET shipments/:id/events/:key` returns a stored receipt.
 
 Updates carry a `sequence`; a different update at or below the highest one already applied for the shipment gets 409.
 

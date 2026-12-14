@@ -1137,3 +1137,65 @@ pre {
   outline: 2px solid #6543bc;
   outline-offset: -2px;
 }
+
+.conversations {
+  display: grid;
+  gap: 18px;
+  padding: 14px var(--pad) 24px;
+}
+.conversation {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.conversation > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--sub);
+}
+.conversation > header svg {
+  width: 15px;
+  height: 15px;
+}
+.message {
+  max-width: 86%;
+  padding: 8px 11px;
+  border-radius: 12px;
+  background: #edf2fa;
+  align-self: flex-end;
+}
+.message.inbound {
+  align-self: flex-start;
+  background: #fff;
+  border: 1px solid #e2e7e4;
+}
+.message p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.message small {
+  display: block;
+  margin-top: 3px;
+  color: var(--sub);
+  font-size: 11px;
+}
+.message .attention {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--gold);
+}
+.message .attention svg {
+  width: 12px;
+  height: 12px;
+}
+.conversation .request {
+  color: var(--sub);
+  font-size: 11px;
+}
+.conversation .request.escalated {
+  color: var(--gold);
+}

@@ -1,18 +1,19 @@
 import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
-import { all, get, lane, lines, shipment } from "./db.ts";
+import { all, followUpMinutes, get, lane, lines, shipment } from "./db.ts";
 import type {
   Customer,
   Driver,
   EventRow,
   HistoryRow,
   Lane,
+  MessageRow,
   ShipmentRow,
   Stock,
   Vehicle,
 } from "./db.ts";
-import { eventDriver, eventTypes, platform } from "./events.ts";
-import type { Field } from "./events.ts";
+import { eventDriver, eventTypes, parties, platform } from "./events.ts";
+import type { Field, Party } from "./events.ts";
 import { clock, dateTime, money } from "./format.ts";
 
 type Markup = HtmlEscapedString | Promise<HtmlEscapedString> | string;
@@ -25,6 +26,7 @@ const nav = [
   ["/inventory", "Inventory"],
   ["/customers", "Customers"],
   ["/simulator", "Event simulator"],
+  ["/messages", "Messages"],
 ];
 
 const styles = `
@@ -73,6 +75,17 @@ form.stack label input, form.stack label select { width: 100%; }
 .note { color: #5b6b7c; font-size: 12px; }
 .warnbox { padding: 8px 10px; background: #fdebc8; border: 1px solid #e5c37a; margin-bottom: 12px; }
 code { font: 12px ui-monospace, Menlo, monospace; }
+.threads { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; align-items: start; }
+.thread { border: 1px solid #c5ced8; background: #f8f9fb; display: flex; flex-direction: column; }
+.thread > h4 { margin: 0; padding: 6px 10px; font-size: 12px; background: #fff; border-bottom: 1px solid #c5ced8; }
+.thread > h4 small { font-weight: 400; color: #5b6b7c; }
+.bubbles { display: flex; flex-direction: column; gap: 6px; padding: 10px; max-height: 420px; overflow-y: auto; }
+.bubble { max-width: 88%; padding: 6px 9px; border-radius: 10px; background: #fff; border: 1px solid #d5dde6; align-self: flex-start; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble.mine { align-self: flex-end; background: #d8e7fa; border-color: #b6cfee; }
+.bubble small { display: block; margin-top: 2px; color: #5b6b7c; font-size: 10px; }
+.thread form { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border-top: 1px solid #c5ced8; background: #fff; }
+.thread form input[name=text] { flex: 1; }
+.thread form.quick button { background: #fff; color: #1f3550; white-space: normal; text-align: left; font-size: 12px; }
 .diff { color: #9b1c1c; font-weight: 600; }
 @media (max-width: 900px) { body { grid-template-columns: 1fr; } .cols { grid-template-columns: 1fr; } }
 `;
@@ -402,32 +415,35 @@ export function eventPanel(s: ShipmentRow, returnTo: string) {
       <th>Details</th>
       <th></th>
     </tr>
-    ${Object.entries(eventTypes).map(
-      ([type, definition]) =>
-        html`<tr>
-          <td><code>${type}</code></td>
-          <td>${definition.summary}</td>
-          <td colspan="2">
-            <form method="post" action="/simulator/fire" class="inline">
-              <input type="hidden" name="shipmentId" value="${s.id}" />
-              <input type="hidden" name="type" value="${type}" />
-              ${type.startsWith("driver.") ? html`<input type="hidden" name="driverId" value="${eventDriver(s) ?? ""}" />` : ""}
-              ${type.startsWith("driver.") ? html`<input type="hidden" name="offerId" value="${current?.offer?.offerId ?? current?.assignment?.offerId ?? ""}" />` : ""}
-              ${type === "shipment.delivered" || type === "driver.delayed" ? html`<input type="hidden" name="dispatchId" value="${current?.dispatch?.id ?? ""}" />` : ""}
-              <input type="hidden" name="returnTo" value="${returnTo}" />
-              ${(definition.fields as Field[]).map(
-                (field) => html`<label><span>${field.label}</span>${fieldInput(field, s)}</label>`,
-              )}
-              <button
-                style="margin-left:auto"
-                ${type === "shipment.delivered" && (!current?.dispatch?.id || current.delivery) ? "disabled" : ""}
-              >
-                Emit
-              </button>
-            </form>
-          </td>
-        </tr>`,
-    )}
+    ${Object.entries(eventTypes)
+      .filter(([type]) => type !== "message.received")
+      .map(
+        ([type, definition]) =>
+          html`<tr>
+            <td><code>${type}</code></td>
+            <td>${definition.summary}</td>
+            <td colspan="2">
+              <form method="post" action="/simulator/fire" class="inline">
+                <input type="hidden" name="shipmentId" value="${s.id}" />
+                <input type="hidden" name="type" value="${type}" />
+                ${type.startsWith("driver.") ? html`<input type="hidden" name="driverId" value="${eventDriver(s) ?? ""}" />` : ""}
+                ${type.startsWith("driver.") ? html`<input type="hidden" name="offerId" value="${current?.offer?.offerId ?? current?.assignment?.offerId ?? ""}" />` : ""}
+                ${type === "shipment.delivered" || type === "driver.delayed" ? html`<input type="hidden" name="dispatchId" value="${current?.dispatch?.id ?? ""}" />` : ""}
+                <input type="hidden" name="returnTo" value="${returnTo}" />
+                ${(definition.fields as Field[]).map(
+                  (field) =>
+                    html`<label><span>${field.label}</span>${fieldInput(field, s)}</label>`,
+                )}
+                <button
+                  style="margin-left:auto"
+                  ${type === "shipment.delivered" && (!current?.dispatch?.id || current.delivery) ? "disabled" : ""}
+                >
+                  Emit
+                </button>
+              </form>
+            </td>
+          </tr>`,
+      )}
   </table>`;
 }
 
@@ -564,8 +580,143 @@ export function shipmentPage(status: string, s: ShipmentRow) {
       </div>
       ${section("Change history", historyTable(history))}
     </div>`,
+    section("Messages", threads(s, `/shipments/${s.id}`), true),
     section("Mock events for this shipment", eventPanel(s, `/shipments/${s.id}`)),
     section("Events sent to Vercel Board", eventLog(recentEvents(20, s.id))),
+  ]);
+}
+
+const partyLabel: Record<Party, string> = {
+  driver: "Driver's phone",
+  warehouse: "Pickup warehouse",
+  customer: "Customer",
+};
+// Example replies in the sender's own words, to try the platform's reading of them.
+const quickReplies: Record<Party, string[]> = {
+  driver: [
+    "Yes, I'll take it",
+    "No, can't do this one",
+    "Hey, I'm stuck at my previous delivery. Probably another two hours before I can leave.",
+  ],
+  warehouse: [
+    "Confirmed, dock will be ready",
+    "We're backed up. The dock won't be ready for another 45 minutes.",
+  ],
+  customer: ["Where is my shipment?", "Can you deliver tomorrow morning instead?"],
+};
+
+// The conversations for one shipment, seen from the outside participants'
+// side: the platform's texts on the left, and a box to answer as that person.
+export function threads(s: ShipmentRow, returnTo: string) {
+  const rows = all<MessageRow>(
+    "SELECT * FROM messages WHERE shipment_id = ? ORDER BY at, rowid",
+    s.id,
+  );
+  const currentDriver = platform(s)?.offer?.id ?? platform(s)?.assignment?.id;
+  return html`<div class="threads">
+    ${parties.map((party) => {
+      const messages = rows.filter((m) => m.party === party);
+      const who =
+        party === "driver"
+          ? currentDriver
+            ? driverName(currentDriver)
+            : "No driver contacted yet"
+          : party === "warehouse"
+            ? s.origin
+            : customerName(s.customer_id);
+      const canReply = party !== "driver" || !!currentDriver;
+      const hidden = html`<input type="hidden" name="shipmentId" value="${s.id}" />
+        <input type="hidden" name="party" value="${party}" />
+        <input type="hidden" name="returnTo" value="${returnTo}" />`;
+      return html`<div class="thread">
+        <h4>${partyLabel[party]} <small>· ${who}</small></h4>
+        <div class="bubbles">
+          ${
+            messages.length
+              ? messages.map(
+                  (m) =>
+                    html`<div class="bubble ${m.direction === "inbound" ? "mine" : ""}">
+                      ${m.text}<small
+                        >${m.direction === "inbound" ? "Sent" : "Operations platform"}${
+                          party === "driver" && m.contact_id ? " · " + driverName(m.contact_id) : ""
+                        }
+                        · ${clock(m.at)}</small
+                      >
+                    </div>`,
+                )
+              : html`<span class="note">No messages yet.</span>`
+          }
+        </div>
+        ${
+          canReply
+            ? html`<form method="post" action="/messages/reply">
+                  ${hidden}
+                  <input
+                    name="text"
+                    maxlength="1000"
+                    required
+                    placeholder="Reply as the ${party}"
+                    aria-label="Reply as the ${party}"
+                  />
+                  <button>Send</button>
+                </form>
+                <form method="post" action="/messages/reply" class="quick">
+                  ${hidden}
+                  ${quickReplies[party].map(
+                    (text) => html`<button name="text" value="${text}">${text}</button>`,
+                  )}
+                </form>`
+            : ""
+        }
+      </div>`;
+    })}
+  </div>`;
+}
+
+export function messagesPage(status: string, selected: string | undefined) {
+  const rows = all<ShipmentRow>("SELECT * FROM shipments ORDER BY created_at DESC");
+  const latest = get<{ shipment_id: string }>(
+    "SELECT shipment_id FROM messages ORDER BY at DESC LIMIT 1",
+  );
+  const s = (selected && shipment(selected)) || (latest && shipment(latest.shipment_id)) || rows[0];
+  return layout("/messages", "Messages", status, [
+    html`<p class="note">
+      Texts the operations platform sends to drivers, the pickup warehouse and customers arrive
+      here. Answer as that person in plain words. The platform reads the reply and acts on it.
+    </p>`,
+    s
+      ? html`${section(
+          "Conversation",
+          html`<form method="get" action="/messages" class="inline">
+              <label
+                ><span>Shipment</span>
+                <select name="shipment" onchange="this.form.submit()">
+                  ${rows.map(
+                    (r) =>
+                      html`<option value="${r.id}" ${r.id === s.id ? "selected" : ""}>
+                        ${r.id} · ${r.origin} → ${r.destination} · ${r.status}
+                      </option>`,
+                  )}
+                </select></label
+              >
+              <a href="/shipments/${s.id}">Open shipment</a>
+            </form>
+            <form method="post" action="/messages/settings" class="inline" style="margin-top:8px">
+              <label
+                ><span>Reminder after (minutes, new shipments)</span>
+                <input
+                  name="followUpMinutes"
+                  type="number"
+                  min="0.1"
+                  step="0.1"
+                  value="${followUpMinutes()}"
+              /></label>
+              <button class="light">Save</button>
+            </form>`,
+          true,
+        )}
+        ${section(`Messages for ${s.id}`, threads(s, `/messages?shipment=${s.id}`), true)}`
+      : section("Conversation", "Create a shipment first.", true),
   ]);
 }
 

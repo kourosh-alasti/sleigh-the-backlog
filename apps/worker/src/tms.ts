@@ -73,6 +73,8 @@ export function httpTms(origin: string, token: string, transport: typeof fetch =
           dispatch: w.dispatch,
           delivery: w.delivery,
           exception: w.exceptions.at(-1),
+          // Texts for the gateway to deliver. It must ignore IDs it has already seen.
+          messages: w.messages?.filter((m) => m.direction === "outbound").slice(-50),
         }),
       });
       if (dispatching) return dispatchReceipt(response);

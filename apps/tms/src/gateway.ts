@@ -2,7 +2,16 @@ import { Hono } from "hono";
 import { bearerAuth } from "hono/bearer-auth";
 import { bodyLimit } from "hono/body-limit";
 import type { Workstream } from "@sleigh/workstreams";
-import { addHistory, get, lines, reservedElsewhere, run, shipment, transaction } from "./db.ts";
+import {
+  addHistory,
+  get,
+  lines,
+  reservedElsewhere,
+  run,
+  saveMessage,
+  shipment,
+  transaction,
+} from "./db.ts";
 import type { Stock } from "./db.ts";
 import { shipmentInput } from "./manifest.ts";
 import { money } from "./format.ts";
@@ -19,6 +28,8 @@ export interface PlatformUpdate {
   dispatch?: Workstream["dispatch"];
   delivery?: Workstream["delivery"];
   exception?: Workstream["exceptions"][number];
+  // Texts the platform wants delivered to a driver, the warehouse or the customer.
+  messages?: NonNullable<Workstream["messages"]>;
 }
 
 interface Receipt {
@@ -74,8 +85,24 @@ function canReserve(id: string, update: PlatformUpdate) {
 
 // Applies one platform update to the shipment record. Runs inside a
 // transaction together with the idempotency-key insert.
-function apply(id: string, update: PlatformUpdate) {
+function apply(id: string, { messages, ...update }: PlatformUpdate) {
   const s = shipment(id)!;
+  // Every update repeats the recent texts. Only the new ones are stored.
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (typeof m?.id !== "string" || typeof m.text !== "string" || m.direction !== "outbound")
+      continue;
+    if (!["driver", "warehouse", "customer"].includes(m.party)) continue;
+    saveMessage({
+      id: m.id,
+      shipment_id: id,
+      party: m.party,
+      contact_id: typeof m.contactId === "string" ? m.contactId : null,
+      direction: "outbound",
+      purpose: String(m.purpose),
+      text: m.text.slice(0, 1000),
+      at: Number.isSafeInteger(m.at) ? m.at : Date.now(),
+    });
+  }
   run(
     "UPDATE shipments SET status = ?, platform = ?, reserved = ?, updated_at = ? WHERE id = ?",
     statusLabel[update.status] ?? update.status,

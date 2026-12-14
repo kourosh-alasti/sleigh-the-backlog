@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Workstream } from "@sleigh/workstreams";
+import type { TmsEvent } from "../src/events.ts";
+
+process.env.TMS_DB = ":memory:";
+const { all, shipment } = await import("../src/db.ts");
+const { applyToTms, toCommand } = await import("../src/events.ts");
+const { gateway } = await import("../src/gateway.ts");
+const { shipmentInput } = await import("../src/manifest.ts");
+
+const id = "SHP-10481";
+const rows = () =>
+  all<{ id: string; direction: string; party: string; text: string }>(
+    "SELECT id, direction, party, text FROM messages WHERE shipment_id = ? ORDER BY at, rowid",
+    id,
+  );
+
+test("the gateway stores each outbound text once across repeated platform updates", async () => {
+  const app = gateway("token");
+  const offer = { id: "m-offer", party: "driver", contactId: "drv-chen", direction: "outbound" };
+  const send = (key: string, sequence: number, messages: unknown[]) =>
+    app.request(`/shipments/${id}/events`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token",
+        "Content-Type": "application/json",
+        "Idempotency-Key": key,
+      },
+      body: JSON.stringify({ sequence, status: "awaiting_response", dispatching: false, messages }),
+    });
+  const first = [{ ...offer, purpose: "offer", text: "Load offer. Reply YES or NO.", at: 1 }];
+  assert.equal((await send("k1", 1, first)).status, 200);
+  // The same request again, then a later update that repeats the earlier text.
+  assert.equal((await send("k1", 1, first)).status, 200);
+  const second = [
+    ...first,
+    { ...offer, id: "m-reminder", purpose: "reminder", text: "Reminder: load offer.", at: 2 },
+    // Only texts the platform sent are stored. Anything else is ignored.
+    { id: "m-in", party: "driver", direction: "inbound", purpose: "reply", text: "yes", at: 3 },
+    { id: "m-bad", party: "stranger", direction: "outbound", purpose: "offer", text: "x", at: 4 },
+  ];
+  assert.equal((await send("k2", 2, second)).status, 200);
+  assert.deepEqual(
+    rows().map((m) => m.id),
+    ["m-offer", "m-reminder"],
+  );
+  // The stored platform state does not carry the message list.
+  assert.equal(JSON.parse(shipment(id)!.platform!).messages, undefined);
+});
+
+test("a reply becomes a message command bound to the driver who holds the offer", () => {
+  const row = {
+    ...shipment(id)!,
+    platform: JSON.stringify({
+      status: "awaiting_response",
+      offer: { id: "drv-chen", offerId: "offer-1" },
+    }),
+  };
+  assert.throws(() => applyToTms(row, "message.received", { party: "driver", text: " " }));
+  assert.throws(() => applyToTms(row, "message.received", { party: "nobody", text: "hi" }));
+  assert.throws(
+    () =>
+      applyToTms({ ...row, platform: null }, "message.received", { party: "driver", text: "hi" }),
+    /No driver/,
+  );
+  const data = applyToTms(row, "message.received", { party: "driver", text: " Running late " });
+  assert.deepEqual(data, { party: "driver", contactId: "drv-chen", text: "Running late" });
+  const event: TmsEvent = {
+    id: "evt-1",
+    shipmentId: id,
+    type: "message.received",
+    source: "inbox",
+    occurredAt: new Date().toISOString(),
+    data,
+  };
+  assert.deepEqual(toCommand(event, {} as Workstream), {
+    type: "message",
+    sourceEventId: "evt-1",
+    from: "driver",
+    contactId: "drv-chen",
+    text: "Running late",
+  });
+  const customer = applyToTms(row, "message.received", { party: "customer", text: "Where is it?" });
+  assert.deepEqual(customer, { party: "customer", text: "Where is it?" });
+});
+
+test("new shipments carry the reminder interval from TMS settings", async () => {
+  const { setSetting } = await import("../src/db.ts");
+  assert.equal(shipmentInput(shipment(id)!).policy!.followUpMinutes, 15);
+  setSetting("follow_up_minutes", "1");
+  assert.equal(shipmentInput(shipment(id)!).policy!.followUpMinutes, 1);
+});

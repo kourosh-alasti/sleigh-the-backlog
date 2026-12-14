@@ -60,6 +60,11 @@ export const eventTypes = {
     summary: "Proof of delivery arrives; completion and invoicing follow",
     fields: [{ name: "damaged", label: "Damaged units", kind: "number", value: 0 }],
   },
+  // Sent from the Messages page, not from the event table.
+  "message.received": {
+    summary: "A driver, the warehouse or the customer replies in their own words",
+    fields: [],
+  },
 } satisfies Record<string, { summary: string; fields: Field[] }>;
 
 export type EventType = keyof typeof eventTypes;
@@ -94,6 +99,17 @@ export const eventSchema = {
     data: { type: "object" },
   },
 };
+
+// JSON Schema for the "tms-message@1" data block. The "tms-event@1" schema
+// above cannot gain a new type, so a participant's message has its own schema.
+export const messageSchema = {
+  ...eventSchema,
+  properties: { ...eventSchema.properties, type: { enum: ["message.received"] } },
+};
+export const parties = ["driver", "warehouse", "customer"] as const;
+export type Party = (typeof parties)[number];
+export const isParty = (value: unknown): value is Party =>
+  typeof value === "string" && (parties as readonly string[]).includes(value);
 
 const number = (value: unknown, fallback: number) => {
   const parsed = Number(value);
@@ -208,6 +224,15 @@ export function applyToTms(
         throw new Error("Missing or stale dispatch for delivery");
       return { dispatchId, proof: "POD-" + s.id, damaged: number(input.damaged, 0) };
     }
+    case "message.received": {
+      const body = typeof input.text === "string" ? input.text.trim().slice(0, 1000) : "";
+      if (!isParty(input.party) || !body) throw new Error("Expected a sender and a message");
+      if (input.party !== "driver") return { party: input.party, text: body };
+      // A driver's text belongs to whoever holds the offer or the load right now.
+      const contactId = update?.offer?.id ?? update?.assignment?.id;
+      if (!contactId) throw new Error("No driver has been offered this shipment yet");
+      return { party: input.party, contactId, text: body };
+    }
     default:
       return {};
   }
@@ -274,6 +299,15 @@ export function toCommand(event: TmsEvent, w: Workstream): ShipmentEvent {
           quantity: item.quantity,
           damaged: index === 0 ? Math.min(item.quantity, Number(data.damaged)) : 0,
         })),
+      };
+    case "message.received":
+      if (!isParty(data.party)) throw new Error("Unknown message sender");
+      return {
+        type: "message",
+        sourceEventId: event.id,
+        from: data.party,
+        contactId: typeof data.contactId === "string" ? data.contactId : undefined,
+        text: String(data.text),
       };
     default:
       throw new Error("Unsupported event " + event.type);

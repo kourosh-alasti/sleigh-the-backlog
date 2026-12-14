@@ -7,12 +7,14 @@ import { DatabaseSync } from "node:sqlite";
 import {
   restoreTripIds,
   type Action,
+  type InboundMessage,
   type Shipment,
   type Summary,
   type Workstream,
 } from "@sleigh/workstreams";
 import { Collaboration } from "./collaboration.ts";
-import { accept, advance, Conflict, createRun, type Run } from "./workflow.ts";
+import { nextFollowUp } from "./communication.ts";
+import { accept, acceptFollowUp, advance, Conflict, createRun, type Run } from "./workflow.ts";
 
 const clockToleranceMs = 5_000;
 
@@ -90,7 +92,11 @@ export class Worker {
     for (const row of this.db.prepare("SELECT data FROM shipments").iterate()) {
       const run: Run = JSON.parse(String(row.data));
       this.summaries.set(run.w.shipmentId, summarize(run.w));
-      if (run.w.status !== "running") continue;
+      if (run.w.status !== "running") {
+        // A waiting shipment may still owe someone a reminder.
+        this.schedule(run);
+        continue;
+      }
       if (run.step === "launch" && run.launchAttempted) {
         this.fail(
           run,
@@ -152,6 +158,40 @@ export class Worker {
     this.commit(run);
     return run.w;
   }
+  // Delivers a message from a driver, warehouse or customer. When the caller
+  // does not name a shipment, the message goes to the open workstream the
+  // sender belongs to: first one that is waiting for their reply, then the
+  // one that changed most recently.
+  message(input: InboundMessage) {
+    const { shipmentId, ...rest } = input;
+    const id = shipmentId ?? this.route(input);
+    if (!id) return;
+    const run = this.read(id);
+    if (!run) return;
+    return this.send(id, run.w.version, { type: "message", ...rest });
+  }
+  private route({ from, contactId }: InboundMessage) {
+    if (!contactId) return;
+    let best: { id: string; waiting: boolean; updatedAt: number } | undefined;
+    for (const { shipmentId, status } of this.summaries.values()) {
+      if (status === "closed" || status === "failed") continue;
+      const w = this.get(shipmentId);
+      if (!w) continue;
+      const belongs =
+        from === "driver"
+          ? (w.offer ?? w.assignment)?.id === contactId
+          : from === "customer" && w.manifest.customer === contactId;
+      if (!belongs) continue;
+      const waiting = !!w.requests?.some((r) => r.status === "open" && r.party === from);
+      if (
+        !best ||
+        (waiting && !best.waiting) ||
+        (waiting === best.waiting && w.updatedAt > best.updatedAt)
+      )
+        best = { id: shipmentId, waiting, updatedAt: w.updatedAt };
+    }
+    return best?.id;
+  }
   subscribe(id: string, listener: (w: Workstream) => void) {
     const listeners = this.listeners.get(id) ?? new Set();
     this.listeners.set(id, listeners);
@@ -177,13 +217,37 @@ export class Worker {
     const id = run.w.shipmentId;
     clearTimeout(this.timers.get(id));
     this.timers.delete(id);
-    if (run.w.status !== "running" || this.stopped) return;
+    if (this.stopped) return;
+    if (run.w.status !== "running") {
+      // Nothing to do until an event arrives, except send a reminder when one is due.
+      const due = nextFollowUp(run.w);
+      if (!due || run.w.status === "closed" || run.w.status === "failed") return;
+      const wait = Math.min(Math.max(0, due.nextFollowUpAt! - Date.now()), 2 ** 31 - 1);
+      const timer = setTimeout(() => this.remind(id), wait);
+      // A reminder that is hours away must not keep the process alive.
+      timer.unref();
+      this.timers.set(id, timer);
+      return;
+    }
     const delay =
       (polling || (run.step === "review" && !run.inquiry)) && !run.event ? 5000 : this.interval;
     this.timers.set(
       id,
       setTimeout(() => void this.tick(id), delay),
     );
+  }
+  private remind(id: string) {
+    this.timers.delete(id);
+    if (this.stopped) return;
+    const run = this.read(id);
+    const due = run && nextFollowUp(run.w);
+    if (!run || !due) return;
+    if (due.nextFollowUpAt! > Date.now()) return this.schedule(run);
+    if (!this.busy.has(id) && acceptFollowUp(run, due.id)) return this.commit(run);
+    // Busy or waiting for an operator. Check again shortly.
+    const timer = setTimeout(() => this.remind(id), 60_000);
+    timer.unref();
+    this.timers.set(id, timer);
   }
   private fail(run: Run, error: string) {
     run.w.status = "failed";
@@ -306,7 +370,7 @@ export class Worker {
       }
     } catch (error) {
       if (this.stopped) return;
-      const context = run.event?.type ?? run.step;
+      const context = run.event?.type ?? (run.followUp ? "follow-up" : run.step);
       console.error(
         "Shipment step failed",
         id,

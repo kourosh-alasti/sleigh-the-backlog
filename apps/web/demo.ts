@@ -56,6 +56,7 @@ const loads = [
   ["Sacramento", "Reno", "Pacific Medical Supply", "Luis Ramirez", 132, 1610, "offer"],
   ["San Jose", "San Diego", "Sierra Home Goods", "Dana Whitfield", 450, 1650, "margin"],
   ["Oakland", "Los Angeles", "Evergreen Outfitters", "Priya Nair", 370, 1850, "delay"],
+  ["Sacramento", "Los Angeles", "Pacific Medical Supply", "Luis Ramirez", 385, 1900, "late-text"],
 ] as const;
 for (const [index, [from, to, customer, name, miles, rate, scenario]] of loads.entries()) {
   const id = "SHP-" + (10481 + index);
@@ -92,6 +93,22 @@ for (const [index, [from, to, customer, name, miles, rate, scenario]] of loads.e
       received: [{ sku: "BOX", quantity: 120, damaged: 0 }],
       detentionCents: 0,
       additionalCents: 0,
+    });
+  // The driver writes in plain words. The worker reads the delay out of the
+  // text and handles it like a reported disruption.
+  if (scenario === "transit")
+    await settle({
+      type: "message",
+      from: "driver",
+      contactId: assigned.assignment!.id,
+      text: "Running about 20 minutes behind, traffic on the 5.",
+    });
+  if (scenario === "late-text")
+    await settle({
+      type: "message",
+      from: "driver",
+      contactId: assigned.assignment!.id,
+      text: "Hey, I'm stuck at my previous delivery. Probably another two hours before I can leave.",
     });
   if (scenario === "delay")
     await settle({

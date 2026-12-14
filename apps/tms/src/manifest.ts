@@ -1,5 +1,5 @@
 import type { ShipmentInput } from "@sleigh/workstreams";
-import { all, get, lane, lines, reservedElsewhere, setting } from "./db.ts";
+import { all, followUpMinutes, get, lane, lines, reservedElsewhere, setting } from "./db.ts";
 import type { Driver, ShipmentRow, Stock, Vehicle } from "./db.ts";
 
 const address = (city: string) =>
@@ -18,6 +18,8 @@ export function shipmentInput(s: ShipmentRow): ShipmentInput {
   const assigned = fleet.find((d) => d.id === s.driver_id);
   return {
     shipmentId: s.id,
+    // How long the platform waits for a reply before it sends a reminder.
+    policy: { followUpMinutes: followUpMinutes() },
     manifest: {
       customer: customer?.name ?? "",
       requirements: ["Keep dry", "No double stacking"],
