@@ -6,7 +6,10 @@ import type { TmsEvent } from "../src/events.ts";
 
 const queue = new QueueClient();
 export default queue.handleNodeCallback<{ id: string }>(
-  async ({ id }) => {
+  async ({ id }, { deliveryCount }) => {
+    // One line per first delivery shows in the Vercel logs that the queue
+    // reached this function at all.
+    if (deliveryCount === 1) console.log("tms-events: received " + id);
     const row = await transaction(() => get<EventRow>("SELECT * FROM events WHERE id=?", id));
     if (!row) return;
     const event: TmsEvent = {
@@ -17,11 +20,30 @@ export default queue.handleNodeCallback<{ id: string }>(
       source: row.source,
       data: JSON.parse(row.data),
     };
-    const boardId = await postEvent(event);
+    let boardId: string;
+    try {
+      boardId = await postEvent(event);
+    } catch (error) {
+      // Save the reason on the event so the TMS event log shows it. The queue
+      // retries, and a later successful post replaces this status.
+      const detail = error instanceof Error ? error.message.slice(0, 300) : "Unknown error";
+      await run("UPDATE events SET board_status='failed', board_detail=? WHERE id=?", detail, id);
+      throw error;
+    }
     await run("UPDATE events SET board_status='posted', board_detail=? WHERE id=?", boardId, id);
     const result = await deliver(event);
     if (result.status === "deferred") throw new Error(result.detail);
     await team.as("tms").reply(boardId, `Worker ${result.status}: ${result.detail}`);
   },
-  { retry: () => ({ afterSeconds: 5 }) },
+  {
+    // The queue library reschedules a failed delivery without logging it, so
+    // log it here. An event can wait a long time for an operator decision and
+    // is retried every 5 seconds, so only the first 3 attempts and every
+    // 100th one after that are logged.
+    retry: (error, { messageId, deliveryCount }) => {
+      if (deliveryCount <= 3 || deliveryCount % 100 === 0)
+        console.error(`tms-events: delivery ${deliveryCount} of ${messageId} failed`, error);
+      return { afterSeconds: 5 };
+    },
+  },
 );

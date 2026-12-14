@@ -6,5 +6,14 @@ export default queue.handleNodeCallback<{ id: string; job: number }>(
   async ({ id, job }) => {
     await worker.process(id, job);
   },
-  { retry: () => ({ afterSeconds: 5 }) },
+  {
+    // The queue library reschedules a failed delivery without logging it, so
+    // log it here. Retries run every 5 seconds, so only the first 3 attempts
+    // and every 100th one after that are logged.
+    retry: (error, { messageId, deliveryCount }) => {
+      if (deliveryCount <= 3 || deliveryCount % 100 === 0)
+        console.error(`shipment-steps: delivery ${deliveryCount} of ${messageId} failed`, error);
+      return { afterSeconds: 5 };
+    },
+  },
 );
