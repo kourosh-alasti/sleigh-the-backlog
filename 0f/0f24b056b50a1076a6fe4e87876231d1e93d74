@@ -1,0 +1,24 @@
+apps/worker/test/communication.test.ts
+  s_2e52678b2e47b9::t_fa1526273fed71 210-213
+  s_2e52678b2e47b9::t_db3f50479fa882 205-209,214-222
+apps/worker/src/interpret.ts
+  s_2e52678b2e47b9::t_a88d0be5409a5a 13,91,94-95,141-143
+apps/worker/src/communication.ts
+  s_2e52678b2e47b9::t_a88d0be5409a5a 267-275,283
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "0f0f24b056b50a1076a6fe4e87876231d1e93d74",
+  "prompts": {},
+  "sessions": {
+    "s_2e52678b2e47b9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a271ec-5ad0-7530-b509-b9920d04f440",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
