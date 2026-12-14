@@ -8,14 +8,16 @@ const consume = queue.handleCallback<{ id: string; job: number }>(
     await worker.process(id, job);
   },
   {
-    retry: (error) => {
-      console.error(
-        "Shipment step delivery failed:",
-        error instanceof Error ? error.message : error,
-      );
+    // The queue library reschedules a failed delivery without logging it, so
+    // log it here. Retries run every 5 seconds, so only the first 3 attempts
+    // and every 100th one after that are logged.
+    retry: (error, { messageId, deliveryCount }) => {
+      if (deliveryCount <= 3 || deliveryCount % 100 === 0)
+        console.error(`shipment-steps: delivery ${deliveryCount} of ${messageId} failed`, error);
       return { afterSeconds: 5 };
     },
   },
 );
 
+// Deploy this consumer as its own private Hono service entrypoint.
 export default new Hono().post("/*", (c) => consume(c.req.raw));
