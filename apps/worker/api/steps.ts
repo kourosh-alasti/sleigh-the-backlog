@@ -1,10 +1,13 @@
 import { QueueClient } from "@vercel/queue";
+import { Hono } from "hono";
 import { worker } from "../src/main.ts";
 
 const queue = new QueueClient();
-export default queue.handleNodeCallback<{ id: string; job: number }>(
+const consume = queue.handleCallback<{ id: string; job: number }>(
   async ({ id, job }) => {
     await worker.process(id, job);
   },
   { retry: () => ({ afterSeconds: 5 }) },
 );
+
+export default new Hono().post("/*", (c) => consume(c.req.raw));

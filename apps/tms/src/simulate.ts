@@ -1,7 +1,7 @@
 import { serverless } from "@sleigh/workstreams/database";
 import { send } from "@vercel/queue";
 import { randomUUID } from "node:crypto";
-import { addHistory, createShipment, run, saveMessage, shipment, transaction } from "./db.ts";
+import { addHistory, all, createShipment, run, saveMessage, shipment, transaction } from "./db.ts";
 import { postEvent } from "./board.ts";
 import { applyToTms, describeEvent } from "./events.ts";
 import type { EventType, TmsEvent } from "./events.ts";
@@ -85,4 +85,17 @@ export async function createAndNotify(
   // Hosted creation and queue publication commit together. Standalone Board
   // delivery stays outside the shipment's database transaction.
   return serverless ? transaction(create) : create();
+}
+
+// Queue messages belong to the deployment that sent them. After fixing a
+// missing consumer, republish saved events on the current deployment with
+// their original IDs so worker receipts still deduplicate delivery.
+export async function retryPendingEvents(publish: typeof send = send) {
+  return transaction(async () => {
+    const rows = await all<{ id: string }>(
+      "SELECT id FROM events WHERE worker_status IN ('waiting', 'deferred') ORDER BY at, id",
+    );
+    for (const { id } of rows) await publish("tms-events", { id }, { retentionSeconds: 604800 });
+    return rows.length;
+  });
 }

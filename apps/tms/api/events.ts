@@ -1,11 +1,12 @@
 import { QueueClient } from "@vercel/queue";
+import { Hono } from "hono";
 import { deliver } from "../src/bridge.ts";
 import { get, run, transaction, type EventRow } from "../src/db.ts";
 import { postEvent, team } from "../src/board.ts";
 import type { TmsEvent } from "../src/events.ts";
 
 const queue = new QueueClient();
-export default queue.handleNodeCallback<{ id: string }>(
+const consume = queue.handleCallback<{ id: string }>(
   async ({ id }) => {
     const row = await transaction(() => get<EventRow>("SELECT * FROM events WHERE id=?", id));
     if (!row) return;
@@ -25,3 +26,7 @@ export default queue.handleNodeCallback<{ id: string }>(
   },
   { retry: () => ({ afterSeconds: 5 }) },
 );
+
+// Hono services build only their entrypoint. This consumer is its own
+// private service so Vercel emits a function with the queue trigger.
+export default new Hono().post("/*", (c) => consume(c.req.raw));

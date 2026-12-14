@@ -781,6 +781,13 @@ export async function simulatorPage(
         <form method="post" action="${prefix}/simulator/demo">
           <button>Create demo shipment and emit shipment.created</button>
         </form>
+        ${
+          prefix
+            ? html`<form method="post" action="${prefix}/simulator/retry">
+                <button class="light">Retry pending events</button>
+              </form>`
+            : ""
+        }
         <form method="post" action="${prefix}/simulator/reset">
           <button class="light">Reset all TMS data</button>
         </form>

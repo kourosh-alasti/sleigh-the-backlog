@@ -1,16 +1,20 @@
 # Vercel deployment
 
-Import the **repository root** as one Vercel project. `vercel.json` defines three Hono services:
+Import the **repository root** as one Vercel project. `vercel.json` defines five Hono services:
 
-| Service  | Public traffic                       | Calls                                                                |
-| -------- | ------------------------------------ | -------------------------------------------------------------------- |
-| `web`    | All paths except `/tms` and `/tms/*` | `worker` via injected `WORKER_URL`                                   |
-| `tms`    | `/tms` and `/tms/*`                  | `worker` via injected `WORKER_URL`                                   |
-| `worker` | Internal only                        | `tms` via the deployment's public address, with `/tms/api/` appended |
+| Service          | Public traffic                       | Calls                                                                |
+| ---------------- | ------------------------------------ | -------------------------------------------------------------------- |
+| `web`            | All paths except `/tms` and `/tms/*` | `worker` via injected `WORKER_URL`                                   |
+| `tms`            | `/tms` and `/tms/*`                  | `worker` via injected `WORKER_URL`                                   |
+| `worker`         | Internal only                        | `tms` via the deployment's public address, with `/tms/api/` appended |
+| `tms-events`     | Private queue consumer               | `worker` via injected `WORKER_URL`                                   |
+| `shipment-steps` | Private queue consumer               | `tms` via the deployment's public address, with `/tms/api/` appended |
 
 TMS pages under `/tms` are public and need no sign-in: anyone with the URL can create shipments, emit events and reset the mock data. Its gateway and `/tms/simulate` use bearer `TMS_TOKEN`. The web app retains Neon authentication and its operator/viewer allowlists. Bindings provide private reachability; the application tokens still authenticate service calls.
 
-Two private queue subscribers run background work. `tms-events` posts operational events to Board and delivers them to the worker. `shipment-steps` executes one worker transition per message and requeues Factory polling. Each subscriber is a function inside a service, declared as a `queue/v2beta` trigger under that service's `functions` in `vercel.json`: `apps/tms/api/events.ts` consumes `tms-events` and `apps/worker/api/steps.ts` consumes `shipment-steps`. A subscriber runs with its service's environment, so `tms-events` reaches the worker through the `WORKER_URL` binding and `shipment-steps` reaches TMS the same way the worker service does. Neither has a public rewrite.
+Two private queue subscribers run background work. `tms-events` posts operational events to Board and delivers them to the worker. `shipment-steps` executes one worker transition per message and requeues Factory polling. Each subscriber has its own Hono service and entrypoint, declared as a `queue/v2beta` trigger under that service's `functions` in `vercel.json`: `apps/tms/api/events.ts` consumes `tms-events` and `apps/worker/api/steps.ts` consumes `shipment-steps`. Hono builds only the configured entrypoint; placing an extra file in a web service's `api/` directory does not create another function. A subscriber runs with its service's environment, so `tms-events` reaches the worker through its own `WORKER_URL` binding and `shipment-steps` reaches TMS the same way the worker service does. Neither has a public rewrite.
+
+After repairing a missing consumer, use **Retry pending events** on `/tms/simulator` to republish waiting and deferred events to the current deployment. Queue messages are pinned to their sending deployment, so a new deployment cannot consume the old deployment's messages automatically. Recovery preserves the saved event IDs and skips accepted and rejected events; duplicate delivery is safe.
 
 Vercel rejects two services that bind to each other, and `tms` already binds to `worker`. The worker therefore has no binding to TMS. It calls TMS at `https://$VERCEL_URL/tms/api/`, the same public route the rewrite serves, authenticated with `TMS_TOKEN`. If preview deployments use Vercel deployment protection, enable Protection Bypass for Automation on the project; the worker sends the resulting `VERCEL_AUTOMATION_BYPASS_SECRET` with each TMS request. Without it, protected previews answer the worker with 401.
 
@@ -55,11 +59,14 @@ pnpm build
 pnpm typecheck
 pnpm lint
 pnpm test
+# After pulling project settings with vercel pull --environment=production:
+vercel build --prod
+pnpm test:vercel-build
 # Disposable Postgres database only: applies the schema and seeds fixture data.
 SLEIGH_TEST_DATABASE_URL=postgresql://... pnpm test:vercel
 ```
 
-Run all three services, their bindings, and queue subscribers together from the repository root:
+Run the services, their bindings, and queue subscribers together from the repository root:
 
 ```sh
 vercel dev
