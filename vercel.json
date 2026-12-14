@@ -3,7 +3,7 @@
   "services": {
     "tms": {
       "root": "apps/tms",
-      "buildCommand": "pnpm run build",
+      "buildCommand": "pnpm run build:vercel",
       "bindings": [
         {
           "type": "service",
@@ -28,7 +28,7 @@
     },
     "worker": {
       "root": "apps/worker",
-      "buildCommand": "pnpm run build",
+      "buildCommand": "pnpm run build:vercel",
       "entrypoint": "src/main.ts",
       "framework": "hono",
       "functions": {
@@ -47,7 +47,7 @@
       "root": "apps/web",
       "entrypoint": "src/app.ts",
       "framework": "hono",
-      "buildCommand": "pnpm run build",
+      "buildCommand": "pnpm run build:vercel",
       "bindings": [
         {
           "type": "service",

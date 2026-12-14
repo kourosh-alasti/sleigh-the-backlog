@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc && node build.mjs",
+    "build:vercel": "tsc --noEmit && node build.mjs",
     "dev": "node build.mjs --watch",
     "start": "node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.local dist/app.js",
     "typecheck": "tsc -p tsconfig.test.json",

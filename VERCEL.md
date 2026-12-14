@@ -47,7 +47,7 @@ Production uses the hosted Vercel Board with Vercel OIDC or the existing `BOARD_
 
 ## Build and test
 
-Vercel runs the package build separately for each service. The web build copies browser bundles, styles, and fonts into `public/` for the Hono static asset pipeline. No service binding is read during a build. The project targets Node.js 24.
+Vercel runs each service's `build:vercel` script, set as its `buildCommand` in `vercel.json`. That script typechecks without writing compiled server files, and Vercel then bundles the server from the service's `entrypoint` in `src/`. Do not point a `buildCommand` at the plain `build` script: it writes `dist/app.js` (or `dist/main.js`), and when Vercel finds a server file in `dist/` after the build it deploys that folder as it is, without the service's `package.json` or dependencies, so the function fails on start with `Cannot use import statement outside a module`. The web build copies browser bundles, styles, and fonts into `public/` for the Hono static asset pipeline. No service binding is read during a build. The project targets Node.js 24.
 
 ```sh
 pnpm build
