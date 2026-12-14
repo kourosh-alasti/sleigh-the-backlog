@@ -80,7 +80,7 @@ Bearer-authenticated with `TMS_TOKEN`, at the base URL `http://127.0.0.1:3200/ap
 
 Updates carry a `sequence`; a different update at or below the highest one already applied for the shipment gets 409.
 
-The pages are open only to a browser on the same machine. Through any other host name or address they ask for the user `tms` and `TMS_TOKEN` as the password.
+The pages need no sign-in. Anyone who can reach the server can create shipments, emit events and reset the data, so only expose it where that is acceptable. `TMS_TOKEN` protects only the worker gateway and `POST /simulate`.
 
 Settings: `TMS_PORT` (3200), `TMS_HOST` (127.0.0.1), `TMS_TOKEN` (required beyond loopback), `TMS_DB`, `WORKER_URL`, `WORKER_TOKEN`.
 

@@ -322,8 +322,6 @@ test(
       "stock is reserved once across concurrent requests",
     );
     const app = (await import("../../tms/src/app.ts")).default;
-    assert.equal((await app.request("http://example.test/tms")).status, 401);
-    const authorization = "Basic " + Buffer.from("tms:" + process.env.TMS_TOKEN).toString("base64");
     for (const path of [
       "/tms",
       "/tms/shipments",
@@ -336,9 +334,8 @@ test(
       "/tms/inventory",
       "/tms/customers",
     ]) {
-      const response = await app.request("http://example.test" + path, {
-        headers: { authorization },
-      });
+      // Pages need no sign-in.
+      const response = await app.request("http://example.test" + path);
       assert.equal(response.status, 200, path);
       const html = await response.text();
       assert.match(html, /href="\/tms\/shipments"/);

@@ -8,7 +8,7 @@ Import the **repository root** as one Vercel project. `vercel.json` defines thre
 | `tms`    | `/tms` and `/tms/*`                  | `worker` via injected `WORKER_URL`                                   |
 | `worker` | Internal only                        | `tms` via the deployment's public address, with `/tms/api/` appended |
 
-TMS pages require HTTP Basic authentication: user `tms`, password `TMS_TOKEN`. Its gateway and `/tms/simulate` use bearer `TMS_TOKEN`. The web app retains Neon authentication and its operator/viewer allowlists. Bindings provide private reachability; the application tokens still authenticate service calls.
+TMS pages under `/tms` are public and need no sign-in: anyone with the URL can create shipments, emit events and reset the mock data. Its gateway and `/tms/simulate` use bearer `TMS_TOKEN`. The web app retains Neon authentication and its operator/viewer allowlists. Bindings provide private reachability; the application tokens still authenticate service calls.
 
 Two private queue subscribers run background work. `tms-events` posts operational events to Board and delivers them to the worker. `shipment-steps` executes one worker transition per message and requeues Factory polling. Each subscriber is a function inside a service, declared as a `queue/v2beta` trigger under that service's `functions` in `vercel.json`: `apps/tms/api/events.ts` consumes `tms-events` and `apps/worker/api/steps.ts` consumes `shipment-steps`. A subscriber runs with its service's environment, so `tms-events` reaches the worker through the `WORKER_URL` binding and `shipment-steps` reaches TMS the same way the worker service does. Neither has a public rewrite.
 
@@ -36,7 +36,7 @@ pnpm db:seed
 Set these project variables before starting the services:
 
 - `DATABASE_URL`: the pooled connection URL for runtime traffic.
-- `WORKER_TOKEN` and `TMS_TOKEN`: strong shared service tokens. TMS_TOKEN also protects simulator access.
+- `WORKER_TOKEN` and `TMS_TOKEN`: strong shared service tokens. TMS_TOKEN also protects `POST /tms/simulate`, but not the TMS pages.
 - `APP_ORIGIN`: the full public origin, also registered as trusted in Neon Auth.
 - `NEON_AUTH_BASE_URL`, `NEON_AUTH_COOKIE_SECRET` (32+ characters), `NEON_REALTIME_URL`, and `NEON_REALTIME_SECRET` for the existing authenticated web app.
 - `OPERATIONS_OPERATOR_IDS` and/or `OPERATIONS_VIEWER_IDS` to grant shipment access.
