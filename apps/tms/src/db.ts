@@ -22,8 +22,10 @@ CREATE TABLE IF NOT EXISTS gateway (key TEXT PRIMARY KEY, shipment_id TEXT, at I
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER);
 CREATE TABLE IF NOT EXISTS gateway_sequence (shipment_id TEXT PRIMARY KEY, highest INTEGER);
+CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, shipment_id TEXT, party TEXT, contact_id TEXT, direction TEXT, purpose TEXT, text TEXT, at INTEGER);
 `,
 );
+
 let revision = Date.now();
 export const currentRevision = async () =>
   postgres
@@ -133,8 +135,47 @@ export interface EventRow {
   worker_detail: string | null;
 }
 
-export const shipment = async (id: string) =>
-  await get<ShipmentRow>("SELECT * FROM shipments WHERE id = ?", id);
+// One text exchanged between the operations platform and a driver, the
+// pickup warehouse or the customer. "outbound" means sent by the platform.
+export interface MessageRow {
+  id: string;
+  shipment_id: string;
+  party: "driver" | "warehouse" | "customer";
+  contact_id: string | null;
+  direction: "outbound" | "inbound";
+  purpose: string;
+  text: string;
+  at: number;
+}
+// A message ID is stored once, so a repeated platform update or a replayed
+// reply never shows the same text twice.
+export async function saveMessage(m: MessageRow) {
+  await run(
+    "INSERT OR IGNORE INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    m.id,
+    m.shipment_id,
+    m.party,
+    m.contact_id,
+    m.direction,
+    m.purpose,
+    m.text,
+    m.at,
+  );
+}
+export const followUpMinutes = async () => {
+  const value = Number(await setting("follow_up_minutes"));
+  return Number.isFinite(value) && value >= 0.01 && value <= 10_080 ? value : 15;
+};
+export async function setSetting(key: string, value: string) {
+  await run(
+    "INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+    key,
+    value,
+  );
+}
+
+export const shipment = (id: string) =>
+  get<ShipmentRow>("SELECT * FROM shipments WHERE id = ?", id);
 export const lines = (s: ShipmentRow) => JSON.parse(s.items) as Line[];
 export const setting = async (key: string) =>
   (await get<{ value: string }>("SELECT value FROM settings WHERE key = ?", key))?.value;
@@ -471,7 +512,10 @@ async function seed() {
     "Delivered",
     30,
   );
-  await rows("settings", [["fuel_cents_per_gallon", "500"]]);
+  await rows("settings", [
+    ["fuel_cents_per_gallon", "500"],
+    ["follow_up_minutes", "15"],
+  ]);
 }
 
 export async function resetData() {
@@ -488,6 +532,7 @@ export async function resetData() {
       "events",
       "gateway",
       "gateway_sequence",
+      "messages",
       "settings",
     ])
       await run(`DELETE FROM ${table}`);

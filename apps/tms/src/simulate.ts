@@ -1,7 +1,7 @@
 import { serverless } from "@sleigh/workstreams/database";
 import { send } from "@vercel/queue";
 import { randomUUID } from "node:crypto";
-import { addHistory, createShipment, run, shipment, transaction } from "./db.ts";
+import { addHistory, createShipment, run, saveMessage, shipment, transaction } from "./db.ts";
 import { postEvent } from "./board.ts";
 import { applyToTms, describeEvent } from "./events.ts";
 import type { EventType, TmsEvent } from "./events.ts";
@@ -35,6 +35,17 @@ export async function fire(
       source,
       JSON.stringify(event.data),
     );
+    if (type === "message.received")
+      await saveMessage({
+        id: event.id,
+        shipment_id: shipmentId,
+        party: event.data.party as "driver" | "warehouse" | "customer",
+        contact_id: typeof event.data.contactId === "string" ? event.data.contactId : null,
+        direction: "inbound",
+        purpose: "reply",
+        text: String(event.data.text),
+        at: Date.now(),
+      });
     await addHistory(shipmentId, source, "Event emitted: " + describeEvent(event));
     if (serverless) await publish("tms-events", { id: event.id }, { retentionSeconds: 604800 });
     return event;

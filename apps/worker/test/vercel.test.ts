@@ -115,6 +115,67 @@ test(
       "failed queue publication rolls back new work",
     );
 
+    await t.test("queued reminders survive another instance and duplicate delivery", async (t) => {
+      let now = Date.now();
+      t.mock.method(Date, "now", () => now);
+      const queued: { id: string; job: number; delay: number }[] = [];
+      const publishReminder = (async (
+        _topic: string,
+        payload: unknown,
+        options: { delaySeconds?: number },
+      ) => {
+        queued.push({
+          ...(payload as { id: string; job: number }),
+          delay: options.delaySeconds ?? 0,
+        });
+        return { messageId: randomUUID() };
+      }) as typeof send;
+      const team = new Collaboration(shipmentBoard("memory"));
+      const producer = new Worker(":memory:", team, 0, undefined, publishReminder);
+      const consumer = new Worker(":memory:", team, 0, undefined, publishReminder);
+      try {
+        const reminderId = "queued-reminder-" + randomUUID();
+        const input = example(reminderId);
+        input.policy = { followUpMinutes: 0.01, maxFollowUps: 1 };
+        await producer.create(shipmentSchema.parse(input));
+        for (let step = 0; (await producer.get(reminderId))!.status === "running"; step++) {
+          assert.ok(step < 20);
+          const job = queued.shift()!;
+          assert.equal(job.delay, 0);
+          await consumer.process(job.id, job.job);
+        }
+        assert.equal((await producer.get(reminderId))!.offer!.id, "d1");
+        const due = queued.shift()!;
+        assert.ok(due.delay > 0, "the reminder must be queued for its saved due time");
+        now += 1000;
+        await consumer.process(due.id, due.job);
+        await consumer.process(due.id, due.job);
+        const transition = queued.shift()!;
+        await consumer.process(transition.id, transition.job);
+        await consumer.process(transition.id, transition.job);
+        const reminded = (await producer.get(reminderId))!;
+        assert.equal(reminded.requests![0].followUps, 1);
+        assert.equal(reminded.messages!.filter((m) => m.purpose === "reminder").length, 1);
+        const expiry = queued.shift()!;
+        now += 1000;
+        await consumer.process(expiry.id, expiry.job);
+        const expireTransition = queued.shift()!;
+        await consumer.process(expireTransition.id, expireTransition.job);
+        for (let step = 0; (await producer.get(reminderId))!.status === "running"; step++) {
+          assert.ok(step < 20);
+          const next = queued.shift()!;
+          assert.equal(next.delay, 0);
+          await consumer.process(next.id, next.job);
+        }
+        const advanced = (await producer.get(reminderId))!;
+        assert.equal(advanced.offer!.id, "d2");
+        assert.deepEqual(advanced.declined, ["d1"]);
+      } finally {
+        await producer.close();
+        await consumer.close();
+      }
+    });
+
     await t.test(
       "queue redelivery blocks duplicate Factory launches but reconciled retries can proceed",
       async () => {
@@ -269,6 +330,7 @@ test(
       "/tms/shipments/new",
       "/tms/shipments/" + shipmentIds[0],
       "/tms/simulator",
+      "/tms/messages",
       "/tms/drivers",
       "/tms/vehicles",
       "/tms/inventory",

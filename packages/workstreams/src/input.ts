@@ -79,6 +79,10 @@ export const policySchema = z.strictObject({
   maxDelayMinutes: minutes.default(30),
   approveReassignment: z.boolean().default(true),
   approveRateChange: z.boolean().default(true),
+  // How long to wait for a reply before sending a reminder, and how many
+  // reminders to send before giving up on the request.
+  followUpMinutes: z.number().min(0.01).max(10_080).default(15),
+  maxFollowUps: z.int().min(0).max(5).default(2),
 });
 export const shipmentSchema = z.strictObject({
   shipmentId: id,
@@ -86,7 +90,23 @@ export const shipmentSchema = z.strictObject({
   policy: policySchema.prefault({}),
 });
 
+// The people outside the platform that the worker exchanges messages with.
+export const partySchema = z.enum(["driver", "warehouse", "customer"]);
+const messageText = z.string().trim().min(1).max(1000);
+
 export const eventSchema = z.discriminatedUnion("type", [
+  // A free-text message from a driver, warehouse or customer. The worker
+  // interprets it and, when it maps to one, runs the matching event below.
+  z.strictObject({
+    type: z.literal("message"),
+    sourceEventId: text.optional(),
+    from: partySchema,
+    contactId: id.optional(),
+    // Driver replies must retain the offer or trip they originally answered.
+    offerId: text.optional(),
+    dispatchId: text.optional(),
+    text: messageText,
+  }),
   z.strictObject({
     type: z.literal("revise"),
     sourceEventId: text.optional(),
@@ -137,6 +157,37 @@ export const eventSchema = z.discriminatedUnion("type", [
 ]);
 export const commandSchema = z.strictObject({ version: z.int().positive(), event: eventSchema });
 
+// Body of POST /messages. Without a shipmentId the worker finds the open
+// workstream that the sender belongs to.
+export const inboundMessageSchema = z.strictObject({
+  sourceEventId: text.optional(),
+  shipmentId: id.optional(),
+  from: partySchema,
+  contactId: id.optional(),
+  offerId: text.optional(),
+  dispatchId: text.optional(),
+  text: messageText,
+});
+
+// What the worker extracts from a free-text message. The interpreter can only
+// pick one of these intents and fill in these bounded values.
+export const interpretationSchema = z.strictObject({
+  intent: z.enum([
+    "accept",
+    "decline",
+    "counter",
+    "delay",
+    "confirm",
+    "question",
+    "other",
+    "unclear",
+  ]),
+  delayMinutes: minutes.optional(),
+  payCents: cents.optional(),
+  reason: text.optional(),
+  confidence: z.number().min(0).max(1),
+});
+
 export type ShipmentInput = z.input<typeof shipmentSchema>;
 export type Shipment = z.output<typeof shipmentSchema>;
 export type Manifest = Shipment["manifest"];
@@ -144,6 +195,9 @@ export type Driver = Manifest["drivers"][number];
 export type Policy = Shipment["policy"];
 export type ShipmentEvent = z.input<typeof eventSchema>;
 export type Action = z.output<typeof eventSchema>;
+export type Party = z.infer<typeof partySchema>;
+export type InboundMessage = z.input<typeof inboundMessageSchema>;
+export type Interpretation = z.infer<typeof interpretationSchema>;
 
 // Factory can propose and explain choices, never supply operational values.
 const explanation = z.string().trim().min(1).max(500);

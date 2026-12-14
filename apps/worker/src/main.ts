@@ -2,6 +2,7 @@ import { serverless } from "@sleigh/workstreams/database";
 import { serve } from "@hono/node-server";
 import { api } from "./api.ts";
 import { Collaboration, factoryClient, shipmentBoard } from "./collaboration.ts";
+import { gatewayInterpreter } from "./interpret-model.ts";
 import { deploymentOrigin, httpTms, tmsGatewayUrl } from "./tms.ts";
 import { Worker } from "./worker.ts";
 
@@ -11,10 +12,15 @@ const port = Number(env.WORKER_PORT ?? 3100);
 const token = env.WORKER_TOKEN;
 const computerId = env.FACTORY_COMPUTER_ID;
 const hosted = serverless || env.WORKER_BOARD === "hosted";
+// With a gateway key, a model reads replies from drivers, warehouses and
+// customers. Without one, the built-in rules do, and nothing leaves the process.
+const messageModel = env.AI_GATEWAY_API_KEY
+  ? (env.COMMS_MODEL ?? "anthropic/claude-haiku-5.5")
+  : undefined;
 // An explicit TMS_URL always wins. On Vercel there is no worker-to-TMS binding,
 // so fall back to this deployment's public address.
 const tmsOrigin = env.TMS_URL ?? (serverless ? deploymentOrigin(env.VERCEL_URL) : undefined);
-if ((hostname !== "127.0.0.1" || computerId || hosted || tmsOrigin) && !token)
+if ((hostname !== "127.0.0.1" || computerId || hosted || tmsOrigin || messageModel) && !token)
   throw new Error("Set WORKER_TOKEN for hosted integrations or non-loopback access");
 if (computerId && !env.FACTORY_API_KEY)
   throw new Error("Set FACTORY_API_KEY for Factory workstreams");
@@ -45,6 +51,7 @@ const team = new Collaboration(
         : "local",
   ),
   computerId ? factoryClient(env.FACTORY_API_KEY!, computerId) : undefined,
+  messageModel ? gatewayInterpreter(messageModel) : undefined,
 );
 export const worker = new Worker(env.WORKER_DB ?? ".data/shipments.sqlite", team, 150, tms);
 export const app = api(worker, token);

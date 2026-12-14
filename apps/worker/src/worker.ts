@@ -8,12 +8,14 @@ import { send as enqueue } from "@vercel/queue";
 import {
   restoreTripIds,
   type Action,
+  type InboundMessage,
   type Shipment,
   type Summary,
   type Workstream,
 } from "@sleigh/workstreams";
 import { Collaboration } from "./collaboration.ts";
-import { accept, advance, Conflict, createRun, type Run } from "./workflow.ts";
+import { nextFollowUp } from "./communication.ts";
+import { accept, acceptFollowUp, advance, Conflict, createRun, type Run } from "./workflow.ts";
 
 const clockToleranceMs = 5_000;
 
@@ -107,7 +109,11 @@ export class Worker {
     for (const row of await this.db.all<{ data: string }>("SELECT data FROM shipments")) {
       const run: Run = JSON.parse(String(row.data));
       this.summaries.set(run.w.shipmentId, summarize(run.w));
-      if (run.w.status !== "running") continue;
+      if (run.w.status !== "running") {
+        // A waiting shipment may still owe someone a reminder.
+        await this.schedule(run);
+        continue;
+      }
       if (run.step === "launch" && run.launchAttempted) {
         await this.fail(
           run,
@@ -190,6 +196,43 @@ export class Worker {
     await this.commit(run);
     return run.w;
   }
+  // Delivers a message from a driver, warehouse or customer. When the caller
+  // does not name a shipment, the message goes to the open workstream the
+  // sender belongs to: first one that is waiting for their reply, then the
+  // one that changed most recently.
+  async message(input: InboundMessage) {
+    await this.ready;
+    const { shipmentId, ...rest } = input;
+    const id = shipmentId ?? (await this.route(input));
+    if (!id) return;
+    return this.db.lock(id, async () => {
+      const run = await this.read(id);
+      if (!run) return;
+      return await this.sendLocked(id, run.w.version, { type: "message", ...rest });
+    });
+  }
+  private async route({ from, contactId }: InboundMessage) {
+    if (!contactId) return;
+    let best: { id: string; waiting: boolean; updatedAt: number } | undefined;
+    for (const { shipmentId, status } of await this.list()) {
+      if (status === "closed" || status === "failed") continue;
+      const w = await this.get(shipmentId);
+      if (!w) continue;
+      const belongs =
+        from === "driver"
+          ? (w.offer ?? w.assignment)?.id === contactId
+          : from === "customer" && w.manifest.customer === contactId;
+      if (!belongs) continue;
+      const waiting = !!w.requests?.some((r) => r.status === "open" && r.party === from);
+      if (
+        !best ||
+        (waiting && !best.waiting) ||
+        (waiting === best.waiting && w.updatedAt > best.updatedAt)
+      )
+        best = { id: shipmentId, waiting, updatedAt: w.updatedAt };
+    }
+    return best?.id;
+  }
   subscribe(id: string, listener: (w: Workstream) => void) {
     const listeners = this.listeners.get(id) ?? new Set();
     this.listeners.set(id, listeners);
@@ -218,29 +261,48 @@ export class Worker {
     this.listeners.get(w.shipmentId)?.forEach((listener) => listener(w));
     this.listeners.get("*")?.forEach((listener) => listener(w));
   }
+  private pendingReminder(run: Run) {
+    if (run.inquiry || run.event || run.followUp || run.pendingTms) return;
+    if (!["awaiting_response", "in_transit", "needs_input"].includes(run.w.status)) return;
+    return nextFollowUp(run.w);
+  }
   private async schedule(run: Run, polling = false) {
     const id = run.w.shipmentId;
     clearTimeout(this.timers.get(id));
     this.timers.delete(id);
-    if (run.w.status !== "running" || this.stopped) return;
+    if (this.stopped) return;
+    const running = run.w.status === "running";
+    const due = this.pendingReminder(run);
+    if (!running && !due) return;
     if (serverless) {
       await this.persist(run, false, polling);
       return;
     }
-    const delay =
-      (polling || (run.step === "review" && !run.inquiry)) && !run.event ? 5000 : this.interval;
-    this.timers.set(
-      id,
-      setTimeout(async () => {
-        try {
-          await this.db.lock(id, () => this.tick(id));
-        } catch (error) {
-          if (!(error instanceof DatabaseBusy)) throw error;
-          const latest = await this.read(id);
-          if (latest) await this.schedule(latest);
-        }
-      }, delay),
-    );
+    const delay = running
+      ? (polling || (run.step === "review" && !run.inquiry)) && !run.event
+        ? 5000
+        : this.interval
+      : Math.min(Math.max(0, due!.nextFollowUpAt! - Date.now()), 2 ** 31 - 1);
+    const timer = setTimeout(async () => {
+      try {
+        await this.db.lock(id, () => (running ? this.tick(id) : this.remind(id)));
+      } catch (error) {
+        if (!(error instanceof DatabaseBusy)) throw error;
+        const latest = await this.read(id);
+        if (latest) await this.schedule(latest);
+      }
+    }, delay);
+    if (!running) timer.unref();
+    this.timers.set(id, timer);
+  }
+  private async remind(id: string) {
+    this.timers.delete(id);
+    if (this.stopped) return;
+    const run = await this.read(id);
+    const due = run && this.pendingReminder(run);
+    if (!run || !due) return;
+    if (due.nextFollowUpAt! > Date.now()) return await this.schedule(run);
+    if (acceptFollowUp(run, due.id)) await this.commit(run);
   }
   private async persist(run: Run, create = false, polling = false) {
     const { w } = run;
@@ -253,13 +315,21 @@ export class Worker {
       const job = (existing?.job ?? 0) + 1;
       // Publish before commit while holding the shipment lock. A callback can
       // only observe the committed generation; failed commits leave no runnable job.
-      if (w.status === "running")
+      const due = this.pendingReminder(run);
+      if (w.status === "running" || due)
         await this.enqueue(
           "shipment-steps",
           { id: w.shipmentId, job },
           {
             delaySeconds:
-              (polling || (run.step === "review" && !run.inquiry)) && !run.event ? 5 : 0,
+              w.status === "running"
+                ? (polling || (run.step === "review" && !run.inquiry)) && !run.event
+                  ? 5
+                  : 0
+                : Math.min(
+                    604800,
+                    Math.max(0, Math.ceil((due!.nextFollowUpAt! - Date.now()) / 1000)),
+                  ),
             retentionSeconds: 604800,
           },
         );
@@ -298,7 +368,8 @@ export class Worker {
       const row = await this.db.get<{ job: number }>("SELECT job FROM shipments WHERE id=?", id);
       if (!row || row.job !== job) return;
       const run = await this.read(id);
-      if (!run || run.w.status !== "running") return;
+      if (!run) return;
+      if (run.w.status !== "running") return await this.remind(id);
       if (run.step === "launch" && run.launchAttempted) {
         await this.fail(
           run,
@@ -420,7 +491,7 @@ export class Worker {
     } catch (error) {
       if (serverless) throw error;
       if (this.stopped) return;
-      const context = run.event?.type ?? run.step;
+      const context = run.event?.type ?? (run.followUp ? "follow-up" : run.step);
       console.error(
         "Shipment step failed",
         id,

@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS tms_events (id TEXT PRIMARY KEY, at BIGINT, shipment_
 CREATE TABLE IF NOT EXISTS tms_gateway (key TEXT PRIMARY KEY, shipment_id TEXT, at BIGINT, status TEXT, dispatching BIGINT, applied_at BIGINT, expired BIGINT);
 CREATE TABLE IF NOT EXISTS tms_settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS tms_counters (name TEXT PRIMARY KEY, value BIGINT);
+CREATE TABLE IF NOT EXISTS tms_messages (id TEXT PRIMARY KEY, shipment_id TEXT, party TEXT, contact_id TEXT, direction TEXT, purpose TEXT, text TEXT, at BIGINT);
 CREATE TABLE IF NOT EXISTS tms_gateway_sequence (shipment_id TEXT PRIMARY KEY, highest BIGINT);
 
 CREATE TABLE IF NOT EXISTS tms_revision (id INTEGER PRIMARY KEY, value BIGINT NOT NULL);

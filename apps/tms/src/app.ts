@@ -16,6 +16,7 @@ import {
   demoShipment,
   lane,
   resetData,
+  setSetting,
   shipment,
 } from "./db.ts";
 import { isEventType } from "./events.ts";
@@ -181,6 +182,50 @@ app.post("/simulator/fire", async (c) => {
     return c.text(error instanceof Error ? error.message : "Could not emit the event", 400);
   }
   return c.redirect(tmsPath(back), 303);
+});
+
+// Only same-site paths are accepted as a place to return to after a form post.
+const localPath = (value: unknown, fallback: string) =>
+  typeof value === "string" && value.startsWith("/") && !value.startsWith("//") ? value : fallback;
+
+app.get("/messages", async (c) =>
+  c.html(await views.messagesPage(status(), c.req.query("shipment"))),
+);
+
+// A reply typed on the Messages page, as the driver, the warehouse or the customer.
+app.post("/messages/reply", async (c) => {
+  const form = await c.req.parseBody();
+  if (typeof form.shipmentId !== "string" || !(await shipment(form.shipmentId)))
+    return c.text("Unknown shipment", 400);
+  try {
+    await fire(
+      form.shipmentId,
+      "message.received",
+      {
+        party: form.party,
+        text: form.text,
+        contactId: form.contactId,
+        offerId: form.offerId,
+        dispatchId: form.dispatchId,
+      },
+      "inbox",
+    );
+  } catch (error) {
+    return c.text(error instanceof Error ? error.message : "Could not send the message", 400);
+  }
+  return c.redirect(
+    tmsPath(localPath(form.returnTo, "/messages?shipment=" + form.shipmentId)),
+    303,
+  );
+});
+
+app.post("/messages/settings", async (c) => {
+  const form = await c.req.parseBody();
+  const minutes = Number(form.followUpMinutes);
+  if (!Number.isFinite(minutes) || minutes < 0.1 || minutes > 10_080)
+    return c.text("Enter a number of minutes between 0.1 and 10080", 400);
+  await setSetting("follow_up_minutes", String(minutes));
+  return c.redirect(tmsPath("/messages"), 303);
 });
 
 app.post("/simulator/demo", async (c) => {

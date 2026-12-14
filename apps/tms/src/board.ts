@@ -2,7 +2,7 @@ import { serverless } from "@sleigh/workstreams/database";
 import { block, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { deliver } from "./bridge.ts";
-import { describeEvent, eventSchema, isEventType } from "./events.ts";
+import { describeEvent, eventSchema, isEventType, messageSchema } from "./events.ts";
 import type { TmsEvent } from "./events.ts";
 
 export const channel = process.env.TMS_BOARD_CHANNEL ?? "tms-events";
@@ -25,7 +25,10 @@ const watch = {
     run: async ({ event, board: handle }: { event: any; board: any }) => {
       const message = event.message;
       if (event.type !== "message.posted" || !message || message.re !== null) return;
-      const data = message.blocks?.find((b: { schema: string }) => b.schema === "tms-event")?.data;
+      // A participant's message arrives in a "tms-message" block instead.
+      const data = message.blocks?.find(
+        (b: { schema: string }) => b.schema === "tms-event" || b.schema === "tms-message",
+      )?.data;
       if (!data || typeof data.id !== "string" || typeof data.shipmentId !== "string") return;
       if (!isEventType(data.type) || typeof data.data !== "object" || data.data === null) return;
       const outcome = await deliver(data as TmsEvent);
@@ -43,12 +46,20 @@ let ready: Promise<unknown> | undefined;
 // Registers the event schema. This is also the board's first use, which is
 // what starts the watcher above.
 export function startBoard() {
-  ready ??= team.createSchema({
-    name: "tms-event",
-    version: 1,
-    description: "An operational event emitted by the mock TMS",
-    schema: eventSchema,
-  });
+  ready ??= Promise.all([
+    team.createSchema({
+      name: "tms-event",
+      version: 1,
+      description: "An operational event emitted by the mock TMS",
+      schema: eventSchema,
+    }),
+    team.createSchema({
+      name: "tms-message",
+      version: 1,
+      description: "A message a driver, warehouse or customer sent through the mock TMS",
+      schema: messageSchema,
+    }),
+  ]);
   ready.catch(() => (ready = undefined));
   return ready;
 }
@@ -57,7 +68,10 @@ export async function postEvent(event: TmsEvent) {
   await startBoard();
   const message = await team.as("tms").post(channel, {
     id: event.id,
-    text: describeEvent(event) + "\n\n" + block("tms-event@1", { ...event }),
+    text:
+      describeEvent(event) +
+      "\n\n" +
+      block(event.type === "message.received" ? "tms-message@1" : "tms-event@1", { ...event }),
     labels: { type: event.type, shipment: event.shipmentId },
     noSync: true,
   });

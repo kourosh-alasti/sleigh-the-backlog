@@ -7,6 +7,7 @@ import {
   postMessage,
 } from "@factory/droid-sdk/api";
 import { DroidBoard } from "./droid-board.ts";
+import { rulesInterpreter, type Interpreter } from "./interpret.ts";
 import { board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import type { PhaseId, Workstream } from "@sleigh/workstreams";
@@ -158,7 +159,14 @@ export class Collaboration {
   private board: ReturnType<typeof board>;
   factory?: Factory;
   readonly droids: DroidBoard;
-  constructor(team: ReturnType<typeof board>, factory?: Factory) {
+  // Reads free-text messages from drivers, warehouses and customers.
+  readonly interpreter: Interpreter;
+  constructor(
+    team: ReturnType<typeof board>,
+    factory?: Factory,
+    interpreter: Interpreter = rulesInterpreter,
+  ) {
+    this.interpreter = interpreter;
     this.board = team;
     this.droids = new DroidBoard(team);
     this.factory = factory;

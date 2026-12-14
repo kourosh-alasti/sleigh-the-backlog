@@ -90,7 +90,12 @@ async function send(event: TmsEvent) {
       (/Factory investigation pending|changed or busy|Decision required for current exception/.test(
         error.message,
       ) ||
-        w.status === "running")
+        w.status === "running" ||
+        // A message can arrive while the worker is still writing to the TMS.
+        (event.type === "message.received" &&
+          /Workstream unavailable/.test(error.message) &&
+          w.status !== "closed" &&
+          w.status !== "failed"))
     )
       throw new Deferred("Waiting for the worker to finish its current step");
     throw error;

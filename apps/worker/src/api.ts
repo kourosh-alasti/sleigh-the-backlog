@@ -4,7 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import { bearerAuth } from "hono/bearer-auth";
 import { streamSSE } from "hono/streaming";
 import { HTTPException } from "hono/http-exception";
-import { commandSchema, shipmentSchema } from "@sleigh/workstreams";
+import { commandSchema, inboundMessageSchema, shipmentSchema } from "@sleigh/workstreams";
 import type { Worker } from "./worker.ts";
 import { Conflict } from "./workflow.ts";
 
@@ -51,6 +51,14 @@ export function api(worker: Worker, token?: string) {
     if (!parsed.success) return c.json({ error: parsed.error.issues }, 400);
     const w = await worker.send(c.req.param("id"), parsed.data.version, parsed.data.event);
     return w ? c.json(w, 202) : c.notFound();
+  });
+  // Entry point for a message from a driver, warehouse or customer. The caller
+  // does not need the shipment's version, and may leave out the shipment.
+  app.post("/messages", async (c) => {
+    const parsed = inboundMessageSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues }, 400);
+    const w = await worker.message(parsed.data);
+    return w ? c.json(w, 202) : c.json({ error: "No open shipment for this sender" }, 404);
   });
   async function live(c: Context, id?: string) {
     if (id && !(await worker.get(id))) return c.notFound();

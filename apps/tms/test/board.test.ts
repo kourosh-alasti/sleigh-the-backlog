@@ -28,7 +28,10 @@ test("a Board with the original tms-event@1 schema still accepts supported event
       ...eventSchema,
       properties: {
         ...eventSchema.properties,
-        type: { enum: [...Object.keys(eventTypes), ...retired] },
+        // message.received was added later and is posted with its own schema.
+        type: {
+          enum: [...Object.keys(eventTypes).filter((t) => t !== "message.received"), ...retired],
+        },
       },
     },
   });
@@ -42,6 +45,17 @@ test("a Board with the original tms-event@1 schema still accepts supported event
       source: "simulator",
       occurredAt: new Date().toISOString(),
       data: {},
+    }),
+  );
+  // The old schema cannot gain a type, so a participant's message uses tms-message@1.
+  assert.ok(
+    await postEvent({
+      id: "evt-message",
+      shipmentId: "SHP-10481",
+      type: "message.received",
+      source: "inbox",
+      occurredAt: new Date().toISOString(),
+      data: { party: "customer", text: "Where is my shipment?" },
     }),
   );
 });
