@@ -1,0 +1,32 @@
+apps/tms/src/paths.ts
+  s_1ca4d5be1b6fbb::t_614346c929e48d 4
+apps/tms/src/app.ts
+  s_1ca4d5be1b6fbb::t_35822ef94344a7 23,153,159,187
+apps/tms/src/simulate.ts
+  s_1ca4d5be1b6fbb::t_35822ef94344a7 4,16,39,62-76
+apps/worker/src/tms.ts
+  s_1ca4d5be1b6fbb::t_35822ef94344a7 12-18
+apps/worker/test/api.test.ts
+  s_1ca4d5be1b6fbb::t_35822ef94344a7 11
+  s_1ca4d5be1b6fbb::t_614346c929e48d 1168-1184
+apps/worker/test/vercel.test.ts
+  s_1ca4d5be1b6fbb::t_614346c929e48d 207-236,283-284
+apps/worker/src/main.ts
+  s_1ca4d5be1b6fbb::t_35822ef94344a7 5,19-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e2ac13fe465c18b44bc36a4eb8fe1bbba1e6fe03",
+  "prompts": {},
+  "sessions": {
+    "s_1ca4d5be1b6fbb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a271d1-6ce0-7f51-962a-32258c48077e",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
