@@ -48,6 +48,11 @@
       "entrypoint": "src/app.ts",
       "framework": "hono",
       "buildCommand": "pnpm run build:vercel",
+      "functions": {
+        "src/app.ts": {
+          "includeFiles": "public/**"
+        }
+      },
       "bindings": [
         {
           "type": "service",

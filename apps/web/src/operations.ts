@@ -20,15 +20,24 @@ export function accessFor(user: Session): Access | undefined {
     return { id: user.id, name: user.name, canAct };
 }
 
+// Where the browser bundles are, relative to this file. It depends on how the
+// server was built:
+// - On Vercel the server runs from src/ and build.mjs copies the bundles to
+//   public/operations/assets at the service root.
+// - Run from TypeScript source (dev and tests), esbuild writes them to dist/public.
+// - After a full `tsc` build this file is dist/operations.js, next to dist/public.
+function assetsFolder() {
+  if (process.env.VERCEL === "1") return "../public/operations/assets/";
+  return import.meta.url.endsWith(".ts") ? "../dist/public/" : "./public/";
+}
+
 export function operations(
   client: ReturnType<typeof workerClient>,
   session: () => Promise<Session>,
   access = accessFor,
 ) {
   const app = new Hono<{ Variables: { operator: Access } }>();
-  const root = fileURLToPath(
-    new URL(import.meta.url.endsWith(".ts") ? "../dist/public/" : "./public/", import.meta.url),
-  );
+  const root = fileURLToPath(new URL(assetsFolder(), import.meta.url));
   app.get(
     "/assets/*",
     serveStatic({ root, rewriteRequestPath: (path) => path.split("/assets/").at(-1)! }),

@@ -173,7 +173,15 @@ app.get("/profile/live", async (c) => {
 
 app.get("/client.js", async (c) => {
   c.header("Content-Type", "text/javascript; charset=utf-8");
-  const asset = import.meta.url.endsWith(".ts") ? "./client.ts" : "./client.js";
+  // On Vercel the server runs from src/ and build.mjs compiles the browser
+  // script to public/client.js at the service root. Elsewhere it sits next to
+  // this file: client.ts when run from source, client.js after a `tsc` build.
+  const asset =
+    process.env.VERCEL === "1"
+      ? "../public/client.js"
+      : import.meta.url.endsWith(".ts")
+        ? "./client.ts"
+        : "./client.js";
   return c.body(await readFile(new URL(asset, import.meta.url), "utf8"));
 });
 
