@@ -1,0 +1,118 @@
+packages/workstreams/src/database.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1-145
+vercel.json
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1-100
+apps/tms/src/gateway.ts
+  ai_agent 72,74,80-81,88-89,95,106,114,117-122,132,134,140,153-155,167,171-172,175-180,183,185-190,194,205,211-212,227-228
+apps/tms/src/app.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1-2,24,32,36-39,48,56,64,73,83,95,97-107,110-112,141,153-154,160,162,173-177,184,232-233,236-238,248-257,259-262,264-271
+  s_2e52678b2e47b9::t_061b84e218d94e 191-193,216-219
+  s_2e52678b2e47b9::t_7da2fd4cad9a07 198,227-228
+apps/web/package.json
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 33-35
+apps/tms/src/paths.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1-4
+apps/worker/src/api.ts
+  ai_agent 1,33-35,47,52,60,63-64,69,78,80-88,90-91,93,110-111
+scripts/migrate-services.mjs
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1-16
+apps/tms/test/messages.test.ts
+  s_2e52678b2e47b9::t_061b84e218d94e 68-71,95-97
+  s_2e52678b2e47b9::t_957568c32dff20 122-123
+  s_2e52678b2e47b9::t_4768b5a7ec16b8 46,50,53,55,61-63,86,104-106,117,125-126,145
+apps/tms/src/views.ts
+  ai_agent 1,104,111,143-147,153,168-182,206,229,231,236,238-239,246,248,253,255,275,285,288,292-294,304,312,315,331,335,373,392,394-395,413,422-456,499-504,534-536,542-548,558,600-602,627-629,636-639,641-686,688-706,708-710,714-716,719-722,731,743,745-750,758,764,769-775,781,784,793,805,809,811,815,832,849,866-878,885,887,909,927,942-954
+apps/tms/src/bridge.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1,16-17,36-43,49,73,81,107,116,124,142-143,149,161-162
+pnpm-lock.yaml
+  ai_agent 41-44,63,121-124,131-133,141-143,147-152,156-162,874-876,1053-1055,1064-1079,1087-1099,1129-1132,1215-1218,1516-1523,1602-1638,1643-1646,1651-1662,1746-1749,1833-1836,1845-1848,1944,1949,2173,2176,2180,2380-2385,2464,2469-2471,2478-2482,2489-2498,2507-2520,2548-2549,2552,2572,2610-2613,2910-2915,2998-3034,3037-3038,3041-3048,3158-3159,3245-3248,3258
+.gitignore
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 12-14
+packages/workstreams/package.json
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 5-8,14-15,17-20
+apps/tms/src/simulate.ts
+  ai_agent 1-2,4,16,18-53,56,63-66,73-87
+apps/worker/test/communication.test.ts
+  s_2e52678b2e47b9::t_4768b5a7ec16b8 411,413,429-430,438,442-443,446-447,458-459,462-464,466-469,471-472
+apps/worker/tsconfig.test.json
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 3-7
+apps/tms/src/events.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 152,156,184,188-192,210,215,220,222,267,301,303-307
+turbo.json
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 7-8
+apps/worker/test/vercel.test.ts
+  s_2e52678b2e47b9::t_957568c32dff20 164-169
+  s_2e52678b2e47b9::t_b94ab239f253da 118-121,131-163,170-178,333
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1-117,179-332,334-349
+  s_2e52678b2e47b9::t_061b84e218d94e 122-130
+apps/tms/test/events.test.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 12,29,31-39,46-47,51,53-55,62,66-67,70-76,97,198-200,207-210,235-236,242,274,279-281,291,295-297,308-310,316-318,355-357,364-367,401
+apps/worker/test/orchestration.test.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 81-82,98,103,113,130
+VERCEL.md
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1-69
+apps/tms/tsconfig.test.json
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 3-7
+apps/worker/src/main.ts
+  ai_agent 1,6,14,25-29,31-40,44-51,53-59
+apps/worker/test/api.test.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 11,13-14,38,61,69,86-87,91-92,95,97-98,106,108,112,119,122,145,150,155,166,172,181,193,249-250,255,266-267,305,308,344,347,356,366,403,406,416,437,455,462-465,483-490,492,554-555,560,574-575,587-588,606,637,640,655,657-659,661-664,677-678,691,742,748,792-793,797,840,843-844,850,852,862,867,870-871,904-905,908,910,928-929,943,948,953,955,964,966,985-986,1014,1016-1017,1030-1031,1041-1042,1045,1052-1053,1056,1058-1059,1090,1093,1101,1120,1122,1138,1142-1183
+apps/tms/src/db.ts
+  ai_agent 1,3-6,26-27,30-37,39-41,43-44,152-153,165-166,169-170,180-181,183-184,193-194,204,206,217,219-223,225-226,228,267-272,275-296,299-300,302,304,328,338,348,355,417,435,450,471,473,487,501,515,521-540,543-548
+apps/worker/package.json
+  ai_agent 18,21,25-29
+apps/worker/src/worker.ts
+  ai_agent 6-7,76-77,85-93,97-100,102-109,114,118,122,125-126,132-134,136-141,146-151,153,157-166,169,173-178,196,203-204,206,208-212,214,217,219,245,249-258,260,264-269,274-278,281-296,298,301-302,304-352,354,357,359,364-381,384,387,392,401,420,428,438,443,464,469,489,492,501,511,514
+apps/tms/src/seed.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1-6
+apps/tms/package.json
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 10-11,17,22-24
+apps/tms/api/events.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1-27
+apps/web/src/app.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 186,188-194,196-204
+package.json
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 13-17,29-30
+apps/tms/src/manifest.ts
+  s_2e52678b2e47b9::t_7da2fd4cad9a07 26
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 5-7,12-18,34,41,48-66,74
+apps/web/build.mjs
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 3,42-46
+.env.example
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 2-4,20
+migrations/001-services.sql
+  s_2e52678b2e47b9::t_7da2fd4cad9a07 19
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1-18,20-26
+apps/tms/src/board.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1,14-18,40-43
+apps/web/src/operations.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 29-31
+apps/worker/api/steps.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 1-10
+README.md
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 22-25
+apps/worker/src/workflow.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 114-117
+packages/workstreams/tsconfig.json
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 9
+apps/worker/src/tms.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 12-18
+apps/web/demo.ts
+  s_2e52678b2e47b9::t_6c2e1c7acfeccd 72,74-77
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "0b542a8ab8d7dd7b0b70e62ef453791759ef6c2c",
+  "prompts": {},
+  "sessions": {
+    "s_2e52678b2e47b9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a271ec-5ad0-7530-b509-b9920d04f440",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "Kourosh Alasti <coding@kouroshalasti.com>"
+    }
+  }
+}
