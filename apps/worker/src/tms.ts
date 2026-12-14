@@ -16,6 +16,16 @@ export function tmsGatewayUrl(origin: string, bound = false) {
   return url.href;
 }
 
+// Vercel does not allow two services to bind to each other, and TMS already
+// binds to the worker. So on Vercel the worker calls TMS through the
+// deployment's own public address, where /tms/* is routed to the TMS service.
+// VERCEL_URL is a bare host name, so add the scheme here.
+export function deploymentOrigin(host: string | undefined) {
+  if (!host) return undefined;
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host);
+  return (local ? "http://" : "https://") + host;
+}
+
 async function dispatchReceipt(response: Response) {
   if (response.status === 410) return "expired" as const;
   if (!response.ok) throw new Error("Dispatch outcome unknown");
@@ -27,10 +37,15 @@ async function dispatchReceipt(response: Response) {
 
 // Gateways must atomically deduplicate Idempotency-Key and reject older
 // shipment sequences at the point where they apply the update (see README).
-export function httpTms(origin: string, token: string, transport: typeof fetch = fetch): Tms {
+export function httpTms(
+  origin: string,
+  token: string,
+  transport: typeof fetch = fetch,
+  extraHeaders: Record<string, string> = {},
+): Tms {
   const url = new URL(origin);
   if (!url.pathname.endsWith("/")) url.pathname += "/";
-  const headers = { Authorization: "Bearer " + token };
+  const headers = { ...extraHeaders, Authorization: "Bearer " + token };
   return {
     async load(id) {
       const response = await transport(new URL("shipments/" + encodeURIComponent(id), url), {
